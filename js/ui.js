@@ -194,7 +194,10 @@ function commitInput(item, idx, rawValue, onParamChange) {
     return;
   }
 
-  item.data = val;
+  // Edit only the list on screen: in 比較參數 mode that is the compare entry,
+  // so typing a value no longer also overwrites the main list.
+  const para = compareEntryFor(item);
+  if (para) para.data = val; else item.data = val;
   item.valueEl.dataset.prev = isHex
     ? (val & 0xFFFF).toString(16).toUpperCase().padStart(4, '0')
     : val.toString();
@@ -224,16 +227,26 @@ function clearInputError(item) {
 //  Display refresh helpers
 // ─────────────────────────────────────────────────────────────
 
+// The 比較參數 (paraList) entry shown in this row, or null when the row shows
+// the main list (not comparing, or the compare list lacks this address).
+// Same rule as refreshAllDisplays() and onSetBitClick().
+function compareEntryFor(item) {
+  if (typeof state === 'undefined' || !state.showPara) return null;
+  return state.paraList.find(function(p) { return p.address === item.address; }) || null;
+}
+
 function refreshParamDisplay(item) {
   if (!item.valueEl) return;
+  const para  = compareEntryFor(item);
+  const data  = para ? para.data : item.data;
   const isHex = item.hexChkEl && item.hexChkEl.checked;
   const text  = isHex
-    ? (item.data & 0xFFFF).toString(16).toUpperCase().padStart(4, '0')
-    : item.data.toString();
+    ? (data & 0xFFFF).toString(16).toUpperCase().padStart(4, '0')
+    : data.toString();
 
   if (item.writeable && item.valueEl.tagName === 'INPUT') {
     if (document.activeElement !== item.valueEl) item.valueEl.value = text;
-    const inRange = item.data >= item.lowerBound && item.data <= item.upperBound;
+    const inRange = data >= item.lowerBound && data <= item.upperBound;
     item.valueEl.classList.toggle('out-of-range', !inRange);
   } else {
     item.valueEl.textContent = text;

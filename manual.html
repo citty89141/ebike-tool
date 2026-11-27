@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Endex eBike Tool — 操作說明書 v1.5.19</title>
+<title>Endex eBike Tool — 操作說明書 v1.5.20</title>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -111,8 +111,8 @@ kbd{display:inline-block;background:#e2e8f0;border:1px solid #cbd5e1;border-bott
 <div class="cover">
   <div class="cover-logo">Endex eBike Tool</div>
   <div class="cover-sub">電動自行車控制器參數設定工具</div>
-  <div class="cover-ver">操作說明書 v1.5.19</div>
-  <div class="cover-date">2026-11-18</div>
+  <div class="cover-ver">操作說明書 v1.5.20</div>
+  <div class="cover-date">2026-11-27</div>
 </div>
 
 <!-- TOC -->
@@ -713,6 +713,18 @@ Key_production=False</pre>
   </thead>
   <tbody>
     <tr>
+      <td><strong>v1.5.20</strong></td>
+      <td>2026-11-27</td>
+      <td>
+        <ul>
+          <li>「匯入 Config」依檔案的 SIG0~SIG3（PRODUCT_SPECIFIED_ID）自動切換機種並載入對應的 parameter.ini，再套用數值。此前匯入只顯示機種不符警告，不會切換，對應不到的位址全列為「多餘地址」</li>
+          <li>「讀取參數」機種不符時一律依裝置 SIG 自動切換並重新讀取；取消「手動選過機種就不再自動切換」的限制（此前在下拉選單選過一次機種，之後讀取別台車都不會切換）</li>
+          <li>勾選「顯示比較參數」時不自動切換機種（切換會重載參數表、清掉主列表），只顯示警告</li>
+          <li>修正勾選「顯示比較參數」時，勾 Hex 後數值變成 0（改顯示主列表的值）；在比較模式下編輯數值也只改比較列表，不再同時覆蓋主列表</li>
+        </ul>
+      </td>
+    </tr>
+    <tr>
       <td><strong>v1.5.19</strong></td>
       <td>2026-11-18</td>
       <td>
@@ -1083,7 +1095,7 @@ Key_production=False</pre>
 </table>
 
 <div style="margin-top:60px;padding-top:20px;border-top:1px solid var(--border);text-align:center;color:var(--text-dim);font-size:12px">
-  Endex eBike Tool 操作說明書 v1.5.19 &nbsp;｜&nbsp; 2026-11-18
+  Endex eBike Tool 操作說明書 v1.5.20 &nbsp;｜&nbsp; 2026-11-27
 </div>
 
 </div>

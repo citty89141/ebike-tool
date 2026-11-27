@@ -11,7 +11,7 @@
 
 // All dependencies loaded via <script> tags in index.html
 
-const APP_VERSION = 'v1.5.19';
+const APP_VERSION = 'v1.5.20';
 
 // ─────────────────────────────────────────────────────────────
 //  Application state
@@ -32,7 +32,6 @@ const state = {
   dataImport2: [],   // {address,data} — from last import (showPara=true)
   dataRead:    [],   // {address,data} — from last device read
   paramFileHandle: null,   // FileSystemFileHandle — set when user picks parameter.ini via file picker
-  modelUserSelected: false,   // true once the user has manually picked a model via #selModel — disables auto-switch-on-mismatch so a deliberate choice is never silently overridden
   comSerial: new SerialManager(),
   bleSerial: new BleManager(),
   serial:    null,   // active channel — set at boot and on channel change
@@ -259,6 +258,31 @@ function currentModel() {
   return document.getElementById('selModel')?.value || '';
 }
 
+/** Model key whose PRODUCT_SPECIFIED_ID list contains sig; undefined for a blank / unknown SIG. */
+function modelForSig(sig) {
+  return Object.keys(MODEL_PRODUCT_IDS).find(k => MODEL_PRODUCT_IDS[k].includes(sig));
+}
+
+/** SIG string decoded from {address,data} pairs looked up by address; null if any of 0x0000-0x0003 is missing. */
+function sigFromEntries(entries) {
+  const words = [0, 1, 2, 3].map(a => entries.find(e => e.address === a));
+  return words.some(w => !w) ? null : decodeSig(words);
+}
+
+/**
+ * Switch to the model that matches a SIG and reload its parameter.ini.
+ * Replaces state.hrList, so the main list's current values are dropped —
+ * callers only do this when the main list is about to be overwritten anyway.
+ */
+async function switchModelTo(target, sig, srcText) {
+  log('機種依' + srcText + ' PRODUCT_SPECIFIED_ID = ' + sig + ' 自動切換：「' +
+      MODEL_LABELS[currentModel()] + '」→「' + MODEL_LABELS[target] + '」，重新載入 parameter.ini...');
+  document.getElementById('selModel').value = target;
+  localStorage.setItem(LS_MODEL, target);
+  alignProtocolToModel();
+  await autoLoadIni();
+}
+
 /** 'UART' or 'CAN' — the protocol a model talks (odd last SIG digit = UART, see sigProtocol()). */
 function modelProtocol(model) {
   return sigProtocol((MODEL_PRODUCT_IDS[model] || MODEL_PRODUCT_IDS[''])[0]);
@@ -466,6 +490,17 @@ document.getElementById('btnImport').addEventListener('click', () => {
     const extra   = [];
     const retired = [];   // 命中 RETIRED_ADDRESSES 的提示訊息
 
+    // ── 依匯入檔的 SIG 自動切換機種（parameter.ini），再套用數值 ──
+    // 只在匯入主列表時切換：比較參數模式下切換會重載 hrList、清掉主列表。
+    const fileSig   = sigFromEntries(entries);
+    const fileModel = fileSig ? modelForSig(fileSig) : undefined;
+    let switchNote  = null;
+    if (fileModel !== undefined && fileModel !== currentModel() && !state.showPara) {
+      const fromLabel = MODEL_LABELS[currentModel()];
+      await switchModelTo(fileModel, fileSig, '匯入檔案');
+      switchNote = '已自動切換機種：' + fromLabel + ' → ' + MODEL_LABELS[fileModel];
+    }
+
     if (!state.showPara) state.dataImport1 = [];
     else                 state.dataImport2 = [];
 
@@ -522,7 +557,9 @@ document.getElementById('btnImport').addEventListener('click', () => {
         log('✓ 機種比對：匯入檔案 PRODUCT_SPECIFIED_ID = ' + readSig + '，與目前選擇機種相符');
         modelCheckLine = '機種比對: ' + readSig + ' ✓';
       } else {
-        log('⚠ 機種比對不符：匯入檔案 PRODUCT_SPECIFIED_ID = ' + readSig + '，但目前選擇機種為「' + modelLabel + '」。請確認左側「機種」選單是否選對，或確認匯入的檔案是否對應此機種！');
+        const why = (state.showPara && modelForSig(readSig) !== undefined)
+          ? '（比較參數模式不自動切換機種，以免清掉主列表）' : '';
+        log('⚠ 機種比對不符：匯入檔案 PRODUCT_SPECIFIED_ID = ' + readSig + '，但目前選擇機種為「' + modelLabel + '」' + why + '。請確認左側「機種」選單是否選對，或確認匯入的檔案是否對應此機種！');
         modelCheckLine = '⚠ 機種比對不符: 檔案=' + readSig + '，工具選擇=' + modelLabel;
       }
     }
@@ -536,6 +573,7 @@ document.getElementById('btnImport').addEventListener('click', () => {
     if (missing.length) importLines.push('缺少地址列表: ' + missing.join(', '));
     if (extra.length)   importLines.push('多餘地址列表: ' + extra.join(', '));
     importLines.push(...retired);
+    if (switchNote) importLines.push(switchNote);
     if (modelCheckLine) importLines.push(modelCheckLine);
     const importOk = missing.length === 0 && extra.length === 0;
     showResultModal('匯入' + (importOk ? '完成' : '完成（有差異）'), importOk, importLines);
@@ -659,24 +697,23 @@ async function performRead(isRetryAfterModelSwitch = false, switchNote = null) {
       log('✓ 機種比對：裝置 PRODUCT_SPECIFIED_ID = ' + readSig + '，與目前選擇機種相符');
       modelCheckLine = '機種比對: ' + readSig + ' ✓';
     } else {
-      const correctModel = Object.keys(MODEL_PRODUCT_IDS).find(k => MODEL_PRODUCT_IDS[k].includes(readSig));
-      if (correctModel !== undefined && !isRetryAfterModelSwitch && !state.modelUserSelected) {
-        // Device reports a SIG belonging to a known, different model — switch
-        // to it, reload the matching parameter.ini, and re-read automatically
-        // (the wrong-model read above is discarded; e.g. addresses only present
-        // on one variant would otherwise keep failing every time).
+      const correctModel = modelForSig(readSig);
+      // The device SIG is authoritative: switch even if the model was picked by
+      // hand earlier (a manual pick used to lock the model for the whole page
+      // session, so reading the next bike never switched). Not in 比較參數 mode —
+      // reloading parameter.ini there would wipe the main list.
+      if (correctModel !== undefined && !isRetryAfterModelSwitch && !state.showPara) {
+        // Switch to the matching parameter.ini and re-read automatically (the
+        // wrong-model read above is discarded; addresses only present on one
+        // variant would otherwise keep failing every time).
         const correctLabel = MODEL_LABELS[correctModel] || correctModel;
-        log('⚠ 機種比對不符：裝置 PRODUCT_SPECIFIED_ID = ' + readSig + '，但目前選擇機種為「' + modelLabel +
-            '」。自動切換為「' + correctLabel + '」並重新讀取...');
-        document.getElementById('selModel').value = correctModel;
-        localStorage.setItem(LS_MODEL, correctModel);
-        await autoLoadIni();
+        await switchModelTo(correctModel, readSig, '裝置');
         setBusy(false);
         await performRead(true, '已自動切換機種：' + modelLabel + ' → ' + correctLabel);
         return;
       }
-      const suffix = (correctModel !== undefined && state.modelUserSelected)
-        ? '（機種為手動選擇，不自動切換）請確認左側「機種」選單是否選對！'
+      const suffix = (correctModel !== undefined && state.showPara)
+        ? '（比較參數模式不自動切換機種，以免清掉主列表）請確認左側「機種」選單是否選對！'
         : '請確認左側「機種」選單是否選對！';
       log('⚠ 機種比對不符：裝置 PRODUCT_SPECIFIED_ID = ' + readSig + '，但目前選擇機種為「' + modelLabel + '」。' + suffix);
       modelCheckLine = '⚠ 機種比對不符: 裝置=' + readSig + '，工具選擇=' + modelLabel;
@@ -2800,10 +2837,8 @@ applyChannelSelection('comport');
 // ── Model selection (parameter.ini variant) ──
 document.getElementById('selModel').value = localStorage.getItem(LS_MODEL) || '';
 document.getElementById('selModel').addEventListener('change', (e) => {
-  // Only a real user interaction fires 'change' (programmatic .value = ... in
-  // the auto-switch path below does not), so this reliably marks "the user
-  // deliberately picked this model" and disables further auto-switching.
-  state.modelUserSelected = true;
+  // A manual pick no longer locks the model: the next import / read whose SIG
+  // belongs to another known model still switches (see switchModelTo()).
   localStorage.setItem(LS_MODEL, e.target.value);
   log('機種切換 → ' + (e.target.options[e.target.selectedIndex].text) + '，重新載入 parameter.ini...');
   alignProtocolToModel();
