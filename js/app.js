@@ -11,7 +11,7 @@
 
 // All dependencies loaded via <script> tags in index.html
 
-const APP_VERSION = 'v1.5.20';
+const APP_VERSION = 'v1.5.21';
 
 // ─────────────────────────────────────────────────────────────
 //  Application state
