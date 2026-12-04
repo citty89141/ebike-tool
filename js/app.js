@@ -11,7 +11,7 @@
 
 // All dependencies loaded via <script> tags in index.html
 
-const APP_VERSION = 'v1.5.19';
+const APP_VERSION = 'v1.5.20';
 
 // ─────────────────────────────────────────────────────────────
 //  Application state
@@ -459,6 +459,18 @@ const RETIRED_ADDRESSES = {
   0x0416: '已退役 (UART v3.11+ / CAN 同批)，扭力靈敏度請用 0x0410',
 };
 
+// 只有較新韌體才有的位址（參數表照樣列出）：
+// - 舊韌體讀取回 0x83、寫入回 0x86 → 視為「此韌體沒有這個參數」，略過，不算失敗、不擋 SAVE。
+// - 寫入 / 匯出只用確實來自裝置讀取、CONFIG 匯入或手動輸入的值；舊 CONFIG 沒有這行時
+//   不寫入（控制器保留自己的值），避免把參數表的 0 寫進新韌體（0x0125 寫 0 = 關閉補償）。
+// - resetValue：寫這個值代表「回韌體預設」，韌體回填的是生效值，所以不比對回填值。
+const OPTIONAL_ADDRESSES = {
+  0x0125: { since: 'CAN / UART 3.15', resetValue: 0xFFFF },
+  0x041B: { since: 'Schaca 3.09' },
+  0x041C: { since: 'Schaca 3.09' },
+};
+const addrHex4 = a => a.toString(16).toUpperCase().padStart(4, '0');
+
 document.getElementById('btnImport').addEventListener('click', () => {
   pickFile('.txt,.csv', async (file) => {
     const entries = parseConfigTxt(await file.text());
@@ -480,6 +492,8 @@ document.getElementById('btnImport').addEventListener('click', () => {
       found.add(address);
       if (!state.showPara) {
         item.data = data;
+        item.valueKnown  = true;
+        item.unsupported = false;
         state.dataImport1.push({ address, data });
       } else {
         const existing = state.paraList.find(p => p.address === address);
@@ -489,7 +503,18 @@ document.getElementById('btnImport').addEventListener('click', () => {
       }
     }
 
-    const missingItems = state.hrList.filter(h => !found.has(h.address));
+    // 檔案沒有的「新韌體才有」位址：不算缺少，寫入時也不寫（控制器保留自己的值）
+    const optionalAbsent = state.hrList.filter(h => !found.has(h.address) && OPTIONAL_ADDRESSES[h.address]);
+    for (const h of optionalAbsent) {
+      if (!state.showPara) h.valueKnown = false;
+      else state.paraList = state.paraList.filter(p => p.address !== h.address);
+    }
+    const optionalNote = optionalAbsent.length
+      ? '檔案沒有（寫入時不寫、保留控制器目前值）: ' +
+        optionalAbsent.map(h => `${addrHex4(h.address)}（${OPTIONAL_ADDRESSES[h.address].since} 起）`).join(', ')
+      : null;
+
+    const missingItems = state.hrList.filter(h => !found.has(h.address) && !OPTIONAL_ADDRESSES[h.address]);
     const missing = missingItems.map(h => h.address.toString(16).toUpperCase().padStart(4, '0'));
 
     if (!state.showPara) { state.fileName1 = file.name; state.hrListSource   = 'import'; }
@@ -499,6 +524,7 @@ document.getElementById('btnImport').addEventListener('click', () => {
 
     if (missing.length) log('缺少地址: ' + missing.join(', '));
     if (extra.length)   log('多餘地址: ' + extra.join(', '));
+    if (optionalNote)   log(optionalNote);
     for (const msg of retired) log(msg);
     log(`匯入完成: ${file.name}`);
 
@@ -535,6 +561,7 @@ document.getElementById('btnImport').addEventListener('click', () => {
     ];
     if (missing.length) importLines.push('缺少地址列表: ' + missing.join(', '));
     if (extra.length)   importLines.push('多餘地址列表: ' + extra.join(', '));
+    if (optionalNote)   importLines.push(optionalNote);
     importLines.push(...retired);
     if (modelCheckLine) importLines.push(modelCheckLine);
     const importOk = missing.length === 0 && extra.length === 0;
@@ -543,9 +570,12 @@ document.getElementById('btnImport').addEventListener('click', () => {
 });
 
 document.getElementById('btnExport').addEventListener('click', async () => {
+  // 「新韌體才有」的位址沒有實際值時（舊韌體讀不到、舊 CONFIG 沒有）不匯出，
+  // 免得這份檔案日後匯入新韌體時把參數表的 0 寫進去。
   const list = state.showPara
     ? state.paraList
-    : state.hrList.map(h => ({ address: h.address, data: h.data }));
+    : state.hrList.filter(h => !OPTIONAL_ADDRESSES[h.address] || h.valueKnown)
+                  .map(h => ({ address: h.address, data: h.data }));
   if (!list.length) { alert('沒有資料可匯出'); return; }
   const content = serializeConfigTxt(list);
   if (window.showSaveFilePicker) {
@@ -599,6 +629,7 @@ async function performRead(isRetryAfterModelSwitch = false, switchNote = null) {
   setBusy(true);
   state.dataRead = [];
   const failed = [];
+  const unsupported = [];   // OPTIONAL_ADDRESSES 中此韌體回 0x83 的位址
   const total  = state.hrList.length;
   log('開始讀取...');
   clearImportDiffHighlight(state);
@@ -611,12 +642,22 @@ async function performRead(isRetryAfterModelSwitch = false, switchNote = null) {
       const v = await readCanParam(item.address);
       if (v === null && lastCanReadFail) failReasons.push(lastCanReadFail);
       return v;
-    }, () => state.isCAN && lastCanReadRejected);
+    }, () => state.isCAN ? lastCanReadRejected : lastUartReadRejected);
+    const rejected = state.isCAN ? lastCanReadRejected : lastUartReadRejected;
+    const opt = OPTIONAL_ADDRESSES[item.address];
 
-    if (data !== null) {
+    if (data === null && opt && rejected) {
+      // 舊韌體沒有這個位址：不算失敗；清掉舊值，寫入 / 匯出時略過
+      unsupported.push(addrHex4(item.address));
+      if (!state.showPara) { item.unsupported = true; item.valueKnown = false; }
+      else state.paraList = state.paraList.filter(p => p.address !== item.address);
+      log(`  ${addrHex4(item.address)} 此韌體沒有這個參數（${opt.since} 起才有），略過`);
+    } else if (data !== null) {
       state.dataRead.push({ address: item.address, data });
       if (!state.showPara) {
         item.data = data;
+        item.valueKnown  = true;
+        item.unsupported = false;
       } else {
         const p = state.paraList.find(p => p.address === item.address);
         if (p) p.data = data; else state.paraList.push({ address: item.address, data });
@@ -685,10 +726,11 @@ async function performRead(isRetryAfterModelSwitch = false, switchNote = null) {
 
   const readLines = [
     '共 ' + total + ' 個參數',
-    '成功: ' + (total - failed.length) + ' 個',
+    '成功: ' + (total - failed.length - unsupported.length) + ' 個',
     '失敗: ' + failed.length + ' 個',
   ];
   if (failed.length) readLines.push('失敗位址: ' + failed.join(', '));
+  if (unsupported.length) readLines.push('此韌體沒有的參數（略過，不算失敗）: ' + unsupported.join(', '));
   if (switchNote) readLines.push(switchNote);
   if (modelCheckLine) readLines.push(modelCheckLine);
   showResultModal('讀取' + (failed.length ? '完成（部分失敗）' : '完成'), failed.length === 0, readLines);
@@ -718,6 +760,7 @@ document.getElementById('btnWrite').addEventListener('click', async () => {
   const startIdx = state.isCAN ? 0 : 4;
   const countWritable = (lst) => lst.slice(startIdx).filter(item => {
     const hr = state.hrList.find(h => h.address === item.address);
+    if (lst === state.hrList && OPTIONAL_ADDRESSES[item.address] && !hr?.valueKnown) return false;
     return !hr?.production && item.address > 0x0020;
   }).length;
   const filterNote = state.isCAN
@@ -779,6 +822,7 @@ document.getElementById('btnWrite').addEventListener('click', async () => {
   // ────────────────────────────────────────────────────────────
 
   const failed   = [];
+  const unsupported = [];   // OPTIONAL_ADDRESSES 中此韌體沒有的位址（寫入 0x86 且讀取 0x83）
   let   count    = 0;
 
   // 預先過濾實際寫入清單（排除 production 與唯讀地址 ≤ 0x0020）
@@ -788,6 +832,17 @@ document.getElementById('btnWrite').addEventListener('click', async () => {
     if (item.address <= 0x0020) return false;
     return true;
   });
+  // 「新韌體才有」的位址沒有實際值（舊韌體讀不到、舊 CONFIG 沒有這行）→ 不寫，控制器保留自己的值
+  const skippedOptional = choice === 'hr'
+    ? writeItems.filter(item => OPTIONAL_ADDRESSES[item.address] &&
+        !state.hrList.find(h => h.address === item.address)?.valueKnown).map(item => addrHex4(item.address))
+    : [];
+  if (skippedOptional.length) {
+    log('不寫入（沒有從裝置讀到或 CONFIG 沒有，保留控制器目前值）: ' + skippedOptional.join(', '));
+    for (let k = writeItems.length - 1; k >= 0; k--) {
+      if (skippedOptional.includes(addrHex4(writeItems[k].address))) writeItems.splice(k, 1);
+    }
+  }
   const total = writeItems.length;
   log('開始寫入... 共 ' + total + ' 個參數');
 
@@ -795,15 +850,30 @@ document.getElementById('btnWrite').addEventListener('click', async () => {
     const hrItem  = state.hrList.find(h => h.address === item.address);
     const addrHex = item.address.toString(16).toUpperCase().padStart(4, '0');
     const name    = hrItem?.name ?? '';
+    const opt     = OPTIONAL_ADDRESSES[item.address];
+    // 寫「回預設」值時韌體回填的是生效值，不比對回填值
+    const checkData = !(opt && opt.resetValue === (item.data & 0xFFFF));
 
-    const ok = await retryOp(3, () =>
+    let ok = await retryOp(3, () =>
       state.isCAN
-        ? writeCanParam(item.address, item.data)
-        : writeUartParam(item.address, item.data),
+        ? writeCanParam(item.address, item.data, checkData)
+        : writeUartParam(item.address, item.data, checkData),
       () => lastWriteRejected
     );
 
-    log(`  [${addrHex}] ${name} = ${item.data}  ${ok ? '✓' : '✗' + (lastWriteFail ? '（' + lastWriteFail + '）' : '')}`);
+    // 新韌體才有的位址被拒（0x86）：再讀一次，讀取也回 0x83 → 這版韌體沒有這個參數，略過
+    if (!ok && opt && lastWriteNak) {
+      const v = state.isCAN ? await readCanParam(item.address) : await readUartParam(item.address);
+      if (v === null && (state.isCAN ? lastCanReadRejected : lastUartReadRejected)) {
+        unsupported.push(addrHex);
+        log(`  [${addrHex}] ${name}：此韌體沒有這個參數（${opt.since} 起才有），略過`);
+        count++;
+        setProgress(Math.round(count / total * 100), `${count}/${total}`);
+        continue;
+      }
+    }
+
+    log(`  [${addrHex}] ${name} = ${item.data}  ${ok ? '✓' + (!checkData && lastWriteResp ? '（回預設，回應 ' + lastWriteResp + '）' : '') : '✗' + (lastWriteFail ? '（' + lastWriteFail + '）' : '')}`);
 
     if (!ok) {
       failed.push(addrHex);
@@ -849,10 +919,12 @@ document.getElementById('btnWrite').addEventListener('click', async () => {
 
   const writeLines = [
     '共 ' + total + ' 個參數',
-    '成功: ' + (total - failed.length) + ' 個',
+    '成功: ' + (total - failed.length - unsupported.length) + ' 個',
     '失敗: ' + failed.length + ' 個',
   ];
   if (failed.length) writeLines.push('失敗位址: ' + failed.join(', '));
+  if (unsupported.length) writeLines.push('此韌體沒有的參數（略過，不算失敗）: ' + unsupported.join(', '));
+  if (skippedOptional.length) writeLines.push('沒有實際值、未寫入（保留控制器目前值）: ' + skippedOptional.join(', '));
   writeLines.push('儲存(Save): ' + saveMsg);
   if (reloadMsg) writeLines.push('重新載入(reLoad): ' + reloadMsg);
   showResultModal('寫入' + (failed.length || !saveOk ? '完成（部分失敗）' : '完成'), failed.length === 0 && saveOk === true, writeLines);
@@ -896,7 +968,11 @@ function describeCanSkips(foreignIds, staleCount) {
 // UART 回應的位址或功能碼不符時（前一筆逾時後遲到的殘留回應），最多再讀幾筆。
 const UART_STALE_MAX_SKIP = 3;
 
+// 最後一次 readUartParam 失敗是裝置回 0x83（地址不支援）— 結果固定，呼叫端不必重試。
+let lastUartReadRejected = false;
+
 async function readUartParam(address) {
+  lastUartReadRejected = false;
   state.serial.clearBuffer();
   await state.serial.write(buildUartRead(address));
   for (let skipped = 0; skipped < UART_STALE_MAX_SKIP; skipped++) {
@@ -906,7 +982,8 @@ async function readUartParam(address) {
     if (r.address === undefined) return null;   // 長度不足 / CRC 錯誤
     // 回應須為讀取 (FC 0x03 或其例外 0x83) 且位址回音與請求相同，否則是殘留回應
     if ((r.func & 0x7F) !== 0x03 || r.address !== (address & 0xFFFF)) continue;
-    return r.error ? null : r.data;
+    if (r.error) { lastUartReadRejected = true; return null; }
+    return r.data;
   }
   return null;
 }
@@ -956,6 +1033,8 @@ async function readCanParam(address) {
 // lastWriteRejected = 裝置明確拒絕或回填值不同 — 結果固定，呼叫端不必重試。
 let lastWriteFail = null;
 let lastWriteRejected = false;
+// lastWriteNak = 裝置回 0x86（不是回填值不同）；新韌體才有的位址據此判斷是否為舊韌體。
+let lastWriteNak = false;
 // 最後一次採用的寫入回應訊框（hex），供 SAVE 等需要顯示回應內容的地方 log。
 let lastWriteResp = null;
 
@@ -964,6 +1043,7 @@ function acceptWriteEcho(rejected, echoed, sent, checkData) {
   if (rejected) {
     lastWriteFail = '裝置回 0x86：拒絕寫入';
     lastWriteRejected = true;
+    lastWriteNak = true;
     return false;
   }
   // 韌體寫入成功時回填實際生效值；不同代表被截斷或修正（例如 uint8 寫入 >255）
@@ -979,6 +1059,7 @@ async function writeUartParam(address, data, checkData = true) {
   data &= 0xFFFF;
   lastWriteFail = null;
   lastWriteRejected = false;
+  lastWriteNak = false;
   lastWriteResp = null;
   state.serial.clearBuffer();
   await state.serial.write(buildUartWrite(address, data));
@@ -1000,6 +1081,7 @@ async function writeCanParam(address, data, checkData = true) {
   data &= 0xFFFF;
   lastWriteFail = null;
   lastWriteRejected = false;
+  lastWriteNak = false;
   lastWriteResp = null;
   state.serial.clearBuffer();
   await state.serial.write(buildCanWrite(address, data));
@@ -1223,6 +1305,9 @@ async function onSetBitClick(idx) {
 }
 
 function onParamChange(idx, val) {
+  // 手動輸入的值算「實際值」：新韌體才有的位址也會寫入 / 匯出
+  state.hrList[idx].valueKnown  = true;
+  state.hrList[idx].unsupported = false;
   // If showPara mode, also update paraList
   if (state.showPara) {
     const item = state.hrList[idx];

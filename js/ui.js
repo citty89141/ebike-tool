@@ -227,13 +227,15 @@ function clearInputError(item) {
 function refreshParamDisplay(item) {
   if (!item.valueEl) return;
   const isHex = item.hexChkEl && item.hexChkEl.checked;
-  const text  = isHex
+  // 讀取時韌體回 0x83 的「新韌體才有」位址：留空並提示，不顯示參數表的 0
+  const text  = item.unsupported ? '' : isHex
     ? (item.data & 0xFFFF).toString(16).toUpperCase().padStart(4, '0')
     : item.data.toString();
 
   if (item.writeable && item.valueEl.tagName === 'INPUT') {
     if (document.activeElement !== item.valueEl) item.valueEl.value = text;
-    const inRange = item.data >= item.lowerBound && item.data <= item.upperBound;
+    item.valueEl.placeholder = item.unsupported ? '此韌體無' : '';
+    const inRange = item.unsupported || (item.data >= item.lowerBound && item.data <= item.upperBound);
     item.valueEl.classList.toggle('out-of-range', !inRange);
   } else {
     item.valueEl.textContent = text;
@@ -253,12 +255,14 @@ function refreshAllDisplays(state) {
       if (para !== undefined) { displayData = para.data; fromPara = true; }
     }
 
-    const text = isHex
+    const blank = item.unsupported && !fromPara;
+    const text = blank ? '' : isHex
       ? (displayData & 0xFFFF).toString(16).toUpperCase().padStart(4, '0')
       : displayData.toString();
 
     if (item.writeable && item.valueEl.tagName === 'INPUT') {
       if (document.activeElement !== item.valueEl) item.valueEl.value = text;
+      item.valueEl.placeholder = blank ? '此韌體無' : '';
     } else {
       item.valueEl.textContent = text;
     }

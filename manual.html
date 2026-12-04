@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Endex eBike Tool — 操作說明書 v1.5.19</title>
+<title>Endex eBike Tool — 操作說明書 v1.5.20</title>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -111,7 +111,7 @@ kbd{display:inline-block;background:#e2e8f0;border:1px solid #cbd5e1;border-bott
 <div class="cover">
   <div class="cover-logo">Endex eBike Tool</div>
   <div class="cover-sub">電動自行車控制器參數設定工具</div>
-  <div class="cover-ver">操作說明書 v1.5.19</div>
+  <div class="cover-ver">操作說明書 v1.5.20</div>
   <div class="cover-date">2026-11-18</div>
 </div>
 
@@ -713,6 +713,18 @@ Key_production=False</pre>
   </thead>
   <tbody>
     <tr>
+      <td><strong>v1.5.20</strong></td>
+      <td>2026-12-04</td>
+      <td>
+        <ul>
+          <li>標準 CAN／UART 設定檔新增 0x0125「相電流取樣延遲 τ」（0.1 µs，0–500）：每塊板＋每顆馬達不同，用 motor-id 的 tau 步驟實測；讀回為生效值，沒設過 = 板子預設（1 kW 210、500 W 65），0 = 關閉補償，CONFIG 檔寫 <code>0125FFFF</code> = 回板子預設。CAN／UART 3.15 以上韌體才有</li>
+          <li>只有新韌體才有的位址（0x0125；Schaca 0x041B／0x041C）：舊韌體讀取回 0x83 時標示「此韌體無」、寫入回 0x86 且讀取回 0x83 時略過，都不算失敗、不再跳出「有地址寫入失敗，是否仍 SAVE」</li>
+          <li>這些位址只有值確實來自裝置讀取、CONFIG 匯入或手動輸入時才寫入與匯出；舊 CONFIG 沒有這行時不算「缺少地址」，寫入時保留控制器目前值，避免把參數表的 0 寫進新韌體（0x0125 寫 0 會關閉補償）</li>
+          <li>UART 讀取回 0x83 時不再重試 3 次（與 CAN 相同）</li>
+        </ul>
+      </td>
+    </tr>
+    <tr>
       <td><strong>v1.5.19</strong></td>
       <td>2026-11-18</td>
       <td>
@@ -1083,7 +1095,7 @@ Key_production=False</pre>
 </table>
 
 <div style="margin-top:60px;padding-top:20px;border-top:1px solid var(--border);text-align:center;color:var(--text-dim);font-size:12px">
-  Endex eBike Tool 操作說明書 v1.5.19 &nbsp;｜&nbsp; 2026-11-18
+  Endex eBike Tool 操作說明書 v1.5.20 &nbsp;｜&nbsp; 2026-12-04
 </div>
 
 </div>
