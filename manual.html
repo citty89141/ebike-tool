@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Endex eBike Tool — 操作說明書 v1.5.21</title>
+<title>Endex eBike Tool — 操作說明書 v1.5.22</title>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -111,8 +111,8 @@ kbd{display:inline-block;background:#e2e8f0;border:1px solid #cbd5e1;border-bott
 <div class="cover">
   <div class="cover-logo">Endex eBike Tool</div>
   <div class="cover-sub">電動自行車控制器參數設定工具</div>
-  <div class="cover-ver">操作說明書 v1.5.21</div>
-  <div class="cover-date">2026-11-18</div>
+  <div class="cover-ver">操作說明書 v1.5.22</div>
+  <div class="cover-date">2026-12-05</div>
 </div>
 
 <!-- TOC -->
@@ -713,6 +713,17 @@ Key_production=False</pre>
   </thead>
   <tbody>
     <tr>
+      <td><strong>v1.5.22</strong></td>
+      <td>2026-12-05</td>
+      <td>
+        <ul>
+          <li>新增「⚡ 馬達參數自動量測」（左側「裝置監控」，僅 CAN／BLE-CAN）：按一次「開始」自動完成 燒錄量測韌體（<code>motorid/&lt;SIG&gt;_motorid.hex</code>，下載失敗時可手動選檔）→ 量測 Rs、Ld／Lq、電流環頻寬、Ke、霍爾相位、方向、齒比、取樣延遲 τ → <strong>一定會燒回原本的韌體</strong>並比對版本。開始前必須先選「原本的韌體檔」並勾選安全確認；量測時輪子會轉，全程約 8～10 分鐘，電源需保持開啟</li>
+          <li>量測結果列出「位址／參數／原值／量測值」與警告、診斷數據；按「套用到參數表」才填入參數表（等同手動輸入，不會自動寫入控制器，仍用「寫入參數」寫入），並可下載 JSON 紀錄</li>
+          <li>原韌體燒回失敗時視窗保持開啟並提供「重新燒回原韌體」；控制器上若已是量測韌體（上次量測中斷），按「開始」會直接提供燒回</li>
+        </ul>
+      </td>
+    </tr>
+    <tr>
       <td><strong>v1.5.21</strong></td>
       <td>2026-12-04</td>
       <td>
@@ -1104,7 +1115,7 @@ Key_production=False</pre>
 </table>
 
 <div style="margin-top:60px;padding-top:20px;border-top:1px solid var(--border);text-align:center;color:var(--text-dim);font-size:12px">
-  Endex eBike Tool 操作說明書 v1.5.21 &nbsp;｜&nbsp; 2026-12-04
+  Endex eBike Tool 操作說明書 v1.5.22 &nbsp;｜&nbsp; 2026-12-05
 </div>
 
 </div>

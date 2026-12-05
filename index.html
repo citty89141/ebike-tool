@@ -143,6 +143,7 @@
       <h4 class="sb-title">裝置監控</h4>
       <button id="btnDriverStatus" class="btn btn-block btn-monitor" title="即時監控裝置狀態 (CAN only)">⚡ Driver Status</button>
       <button id="btnCalibrate" class="btn btn-block btn-monitor" title="馬達校正流程 (CAN only)">🔧 馬達校正</button>
+      <button id="btnMotorAutoId" class="btn btn-block btn-monitor" title="燒錄量測韌體 → 自動量測馬達參數 → 燒回原韌體 (CAN only)">⚡ 馬達參數自動量測</button>
       <button id="btnCalTrigger" class="btn btn-block btn-monitor" title="單獨送出觸發訊框 CAN ID 0x141030FF，不執行校正握手與輪詢流程 (CAN only)">🔔 CAN 通訊測試</button>
       <div id="tsStatus" class="ts-status" title="力矩感測器廣播 0x18F50133 的接收狀態（偵測／靜默／恢復時更新）">
         <span id="tsStatusDot" class="ts-dot"></span>
@@ -460,6 +461,82 @@
 </div>
 
 <!-- ══════════════════════════════════════════════════════
+     Motor parameter auto-ID modal
+     ══════════════════════════════════════════════════════ -->
+<div id="modalMotorId" class="modal-overlay" style="display:none">
+  <div class="modal-box mid-box">
+    <div class="modal-hdr">
+      <span>馬達參數自動量測 <span class="drv-can-badge">CAN only</span></span>
+      <button class="modal-x" data-close="modalMotorId">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="cal-desc">
+        按「開始」後自動完成：燒錄量測韌體 → 量測 Rs、Ld／Lq、電流環頻寬、Ke、霍爾相位、方向、齒比與取樣延遲 τ → 燒回原本的韌體 → 列出建議的參數值（不會自動寫入）。<br>
+        <b class="mid-danger">量測時馬達會通電，輪子一定會轉動。</b>全程約 8～10 分鐘（兩次燒錄＋3～5 分鐘量測）。控制器會重新開機數次，<b>電源必須保持開啟</b>（條件與一般韌體燒錄相同）；進行中請勿關閉連線、拔線，也不要把這個分頁切到背景。
+      </p>
+      <div class="mid-form">
+        <label class="mid-field"><span>極數 <small>(0x0106，磁極數)</small></span>
+          <input type="text" id="midPoles" inputmode="numeric" spellcheck="false" placeholder="讀取參數後自動帶入"></label>
+        <label class="mid-field"><span>測試電流 <small>(A，3–20)</small></span>
+          <input type="text" id="midITest" inputmode="numeric" spellcheck="false" value="10"></label>
+        <label class="mid-field"><span>輪速感測每圈脈波數 <small>(0x0120)</small></span>
+          <input type="text" id="midPpr" inputmode="numeric" spellcheck="false" placeholder="讀取參數後自動帶入"></label>
+        <label class="mid-field"><span>前進方向</span>
+          <select id="selMidFwd">
+            <option value="0" selected>自動（輪速感測）</option>
+            <option value="1">電氣角正轉</option>
+            <option value="2">電氣角負轉</option>
+          </select></label>
+        <label class="mid-field"><span>輪速來源 <small>(預設依 0x02A0 bit11)</small></span>
+          <select id="selMidWheelSrc">
+            <option value="0" selected>RPM 腳</option>
+            <option value="1">馬達溫度線</option>
+          </select></label>
+      </div>
+      <div class="mid-steps">
+        <span class="mid-steps-lbl">量測步驟</span>
+        <label class="chk-label"><input type="checkbox" id="chkMidStepRs" checked><span>Rs</span></label>
+        <label class="chk-label"><input type="checkbox" id="chkMidStepL" checked><span>Ld・Lq</span></label>
+        <label class="chk-label"><input type="checkbox" id="chkMidStepBw" checked><span>電流環頻寬</span></label>
+        <label class="chk-label"><input type="checkbox" id="chkMidStepSpin" checked><span>轉動（Ke・霍爾・方向・齒比）</span></label>
+        <label class="chk-label"><input type="checkbox" id="chkMidStepTau" checked><span>τ</span></label>
+      </div>
+      <div class="mid-file-row">
+        <button id="btnMidPickRestore" class="btn btn-sm-text">📂 原本的韌體檔（必填）</button>
+        <span id="midRestoreName" class="hex-filename">未選擇 — 量測結束後用它把控制器燒回原本的韌體</span>
+      </div>
+      <div class="mid-file-row" id="midFwRow" style="display:none">
+        <button id="btnMidPickFw" class="btn btn-sm-text">📂 量測韌體檔</button>
+        <span id="midFwName" class="hex-filename">自動下載失敗，請手動選擇 &lt;SIG&gt;_motorid.hex</span>
+      </div>
+      <label class="chk-label mid-safety">
+        <input type="checkbox" id="chkMidSafety"><span>車已架起、輪子可空轉、周圍淨空、有人顧電源開關</span>
+      </label>
+      <div class="mid-actions">
+        <button id="btnMidStart" class="btn btn-action">▶ 開始</button>
+        <button id="btnMidAbort" class="btn btn-danger" disabled>⏹ 中止</button>
+        <button id="btnMidRestore" class="btn btn-burn" style="display:none">⚡ 重新燒回原韌體</button>
+      </div>
+      <div class="cal-progress-wrap">
+        <div id="midProgressBar" class="cal-progress-fill"></div>
+        <span id="midProgressLabel" class="cal-progress-label"></span>
+      </div>
+      <textarea id="midLog" class="cal-log mid-log" readonly></textarea>
+      <div id="midResult" style="display:none">
+        <div id="midWarnings" class="mid-warnings"></div>
+        <div id="midTableWrap" class="cfg-table-wrap"></div>
+        <pre id="midDiag" class="result-pre mid-diag"></pre>
+      </div>
+    </div>
+    <div class="modal-ftr">
+      <button id="btnMidApply" class="btn btn-primary" disabled>套用到參數表</button>
+      <button id="btnMidJson" class="btn" disabled>⬇ 下載 JSON</button>
+      <button class="btn" data-close="modalMotorId">關閉</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════
      Read/Write Result modal
      ══════════════════════════════════════════════════════ -->
 <div id="modalResult" class="modal-overlay" style="display:none">
@@ -499,6 +576,7 @@
 <script src="js/paramData.js"></script>
 <script src="js/ini.js"></script>
 <script src="js/protocol.js"></script>
+<script src="js/motorid.js"></script>
 <script src="js/serial.js"></script>
 <script src="js/ble.js"></script>
 <script src="js/ui.js"></script>

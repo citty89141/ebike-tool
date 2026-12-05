@@ -11,7 +11,7 @@
 
 // All dependencies loaded via <script> tags in index.html
 
-const APP_VERSION = 'v1.5.21';
+const APP_VERSION = 'v1.5.22';
 
 // ─────────────────────────────────────────────────────────────
 //  Application state
@@ -43,10 +43,15 @@ const state = {
 // ─────────────────────────────────────────────────────────────
 //  Logging & progress
 // ─────────────────────────────────────────────────────────────
+// Set by the motor-ID flow while it runs: every status-log line (read / burn
+// routines included) is also shown in its modal's own log panel.
+let logMirror = null;
+
 function log(msg) {
   const el = document.getElementById('statusLog');
   el.value += msg + '\n';
   el.scrollTop = el.scrollHeight;
+  if (logMirror) logMirror(msg);
 }
 
 function setProgress(pct, label = '') {
@@ -60,9 +65,9 @@ function setBusy(busy) {
 }
 
 // True while a device operation is running (read/write, burn or FW check,
-// calibration) — used to lock the UI and to warn before leaving the page.
+// calibration, motor-ID) — used to lock the UI and to warn before leaving the page.
 function isOperationRunning() {
-  return state.busy || state.connecting || burnState.burning || calRunning;
+  return state.busy || state.connecting || burnState.burning || calRunning || midRunning;
 }
 
 // Single place that derives every connection/operation-dependent control's
@@ -94,7 +99,7 @@ function updateUiState() {
   setCtl('btnWrite', !connected || running, running ? busyMsg : connMsg);
 
   const canMsg = !connected ? connMsg : running ? busyMsg : '僅支援 CAN 模式';
-  ['btnDriverStatus', 'btnCalibrate', 'btnCalTrigger', 'btnTsDetect', 'btnTsSilent', 'btnTsResume'].forEach(id =>
+  ['btnDriverStatus', 'btnCalibrate', 'btnMotorAutoId', 'btnCalTrigger', 'btnTsDetect', 'btnTsSilent', 'btnTsResume'].forEach(id =>
     setCtl(id, !connected || !state.isCAN || running, canMsg));
 
   ['btnImport', 'btnConfig', 'selModel', 'btnReloadIni', 'btnClearIniCache',
@@ -110,9 +115,10 @@ function updateUiState() {
   setCtl('btnLoadHex', running, busyMsg);
 }
 
-// Warn before closing/reloading the page mid-operation (write, burn, calibration)
+// Warn before closing/reloading the page mid-operation (write, burn, calibration,
+// motor-ID) or while the motor-ID firmware is still waiting to be replaced
 window.addEventListener('beforeunload', (e) => {
-  if (!isOperationRunning()) return;
+  if (!isOperationRunning() && !midRestorePending) return;
   e.preventDefault();
   e.returnValue = '';
 });
@@ -620,6 +626,7 @@ document.getElementById('chkShowPara').addEventListener('change', (e) => {
  *   a persistently-mismatched SIG can't cause an infinite retry loop.
  * @param switchNote  message describing the auto-switch, carried into the
  *   final result modal so the user sees what happened even if they missed the log.
+ * @returns true when every address was read (false / undefined otherwise).
  */
 async function performRead(isRetryAfterModelSwitch = false, switchNote = null) {
   if (!state.serial.isOpen) { alert('請先開啟序列埠'); return; }
@@ -713,8 +720,7 @@ async function performRead(isRetryAfterModelSwitch = false, switchNote = null) {
         localStorage.setItem(LS_MODEL, correctModel);
         await autoLoadIni();
         setBusy(false);
-        await performRead(true, '已自動切換機種：' + modelLabel + ' → ' + correctLabel);
-        return;
+        return performRead(true, '已自動切換機種：' + modelLabel + ' → ' + correctLabel);
       }
       const suffix = (correctModel !== undefined && state.modelUserSelected)
         ? '（機種為手動選擇，不自動切換）請確認左側「機種」選單是否選對！'
@@ -736,6 +742,7 @@ async function performRead(isRetryAfterModelSwitch = false, switchNote = null) {
   showResultModal('讀取' + (failed.length ? '完成（部分失敗）' : '完成'), failed.length === 0, readLines);
 
   setBusy(false);
+  return failed.length === 0;
 }
 
 document.getElementById('btnRead').addEventListener('click', () => performRead());
@@ -2297,9 +2304,13 @@ function setBurnBusy(busy) {
   updateUiState();
 }
 
+// Set by the motor-ID flow while it burns: its modal shows the same progress.
+let burnProgressMirror = null;
+
 function setBurnProgress(pct, label = '') {
   document.getElementById('burnProgressBar').style.width    = pct + '%';
   document.getElementById('burnProgressLabel').textContent  = label;
+  if (burnProgressMirror) burnProgressMirror(pct, label);
 }
 
 // ── Load HEX file ─────────────────────────────────────────
@@ -2318,13 +2329,19 @@ document.getElementById('btnLoadHex').addEventListener('click', () => {
   input.click();
 });
 
-function burnLoadFile(text, fileName) {
+/** Split HEX file text into the lines to burn (up to and including the '@$' end line). */
+function burnParseHex(text) {
   const raw = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const lines = [];
   for (const line of raw) {
     lines.push(line);
     if (line.startsWith('@$')) break;
   }
+  return lines;
+}
+
+function burnLoadFile(text, fileName) {
+  const lines = burnParseHex(text);
   burnState.lines    = lines;
   burnState.fileName = fileName;
   let size = 0;
@@ -2362,8 +2379,12 @@ async function readCanFrameById(id, timeoutMs) {
   return { r: null, skipped };
 }
 
+// { major, minor } reported by the last burnCheckFirmware() that got an answer, else null.
+let burnLastFwVersion = null;
+
 async function burnCheckFirmware(sig) {
   // Returns 0=bootloader, 1=app, 2=error/timeout
+  burnLastFwVersion = null;
   try {
     state.serial.clearBuffer();
     if (state.isCAN) {
@@ -2377,6 +2398,7 @@ async function burnCheckFirmware(sig) {
       const execState = r.data[0] + r.data[1];
       const major = r.data[2] | (r.data[3] << 8);
       const minor = r.data[4] | (r.data[5] << 8);
+      burnLastFwVersion = { major, minor };
       log('版本: V' + major.toString().padStart(2, '0') + '.' + minor.toString().padStart(2, '0') +
           (execState === 130 ? '  [Bootloader]' : '  [App]'));
       return execState === 130 ? 0 : 1;
@@ -2386,6 +2408,7 @@ async function burnCheckFirmware(sig) {
       if (!bytes) { log('check_Firmware: 無回應'); return 2; }
       const r = parseBurnUartFwResp(bytes);
       if (r.error) { log('check_Firmware: ' + r.error); return 2; }
+      burnLastFwVersion = { major: r.major, minor: r.minor };
       log('版本: V' + r.major.toString().padStart(2, '0') + '.' + r.minor.toString().padStart(2, '0') +
           (r.state === 0 ? '  [Bootloader]' : '  [App]'));
       return r.state;
@@ -2470,8 +2493,8 @@ async function burnJumpToApp(sig) {
 
 // ── UART flash ────────────────────────────────────────────
 
-async function burnFlashUart(sig) {
-  let totalBytes = burnState.lines.reduce((s, l) => s + l.length, 0);
+async function burnFlashUart(sig, lines = burnState.lines) {
+  let totalBytes = lines.reduce((s, l) => s + l.length, 0);
   let doRetry = false;
 
   do {
@@ -2481,7 +2504,7 @@ async function burnFlashUart(sig) {
     setBurnProgress(0, 'Programming...');
     log('Programming...');
 
-    for (const line of burnState.lines) {
+    for (const line of lines) {
       if (line === '') break;
       const fc = line.charCodeAt(0);
       if (fc !== 0x40 /* @ */ && fc !== 0x3A /* : */) continue;
@@ -2530,13 +2553,13 @@ async function burnFlashUart(sig) {
 
 // ── BLE-CAN flash ────────────────────────────────────────
 
-async function burnFlashBleCan(sig) {
+async function burnFlashBleCan(sig, lines = burnState.lines) {
   const CHUNK_SIZE = parseInt(document.getElementById('selBleChunk').value, 10) || 124;
 
   // Build flat byte stream: each filtered line followed by \r\n
   const enc = new TextEncoder();
   const parts = [];
-  for (const line of burnState.lines) {
+  for (const line of lines) {
     if (line === '') break;
     const fc = line.charCodeAt(0);
     if (fc !== 0x40 /* @ */ && fc !== 0x3A /* : */) continue;
@@ -2606,8 +2629,8 @@ async function burnFlashBleCan(sig) {
 
 // ── CAN flash ─────────────────────────────────────────────
 
-async function burnFlashCan(sig) {
-  const text = burnState.lines.join('\r\n') + '\r\n';
+async function burnFlashCan(sig, lines = burnState.lines) {
+  const text = lines.join('\r\n') + '\r\n';
   const allBytes = new TextEncoder().encode(text);
   const totalBytes = allBytes.length;
   const PART_LEN = 62;
@@ -2684,6 +2707,36 @@ async function burnFlashCan(sig) {
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
   log('CAN program done! ' + elapsed + ' sec');
   return true;
+}
+
+// ── Burn core (shared by the 燒錄 button and the motor-ID flow) ──
+
+/**
+ * Program `lines` (a parsed HEX file): check FW → jump to the bootloader when
+ * the App is running → flash with the selected burn mode.
+ * Returns true = programmed, false = flashing failed, null = flashing never
+ * started (no answer / could not enter the bootloader; the reason is logged).
+ */
+async function burnProgramLines(sig, lines) {
+  const burnMode = document.getElementById('selBurnMode').value;
+  const versionState = await burnCheckFirmware(sig);
+
+  const doFlash = (s) => burnMode === 'blecan' ? burnFlashBleCan(s, lines)
+                       : state.isCAN          ? burnFlashCan(s, lines)
+                       :                        burnFlashUart(s, lines);
+
+  if (versionState === 0) return doFlash(sig);
+  if (versionState === 1) {
+    const jumped = await burnJumpToBootLoader(sig);
+    if (!jumped) { log('❌ Jump to BootLoader 失敗'); return null; }
+    await sleep(800);
+    const stateAfter = await burnCheckFirmware(sig);
+    if (stateAfter === 0) return doFlash(sig);
+    log('❌ Jump to BootLoader 後仍非 Bootloader 狀態');
+    return null;
+  }
+  log('❌ 無回應 Or SIG Error!');
+  return null;
 }
 
 // ── Check Firmware button ─────────────────────────────────
@@ -2775,32 +2828,8 @@ document.getElementById('btnBurn').addEventListener('click', async () => {
       return;
     }
 
-    const burnMode = document.getElementById('selBurnMode').value;
-    const versionState = await burnCheckFirmware(sig);
-    let burnOk = false;
-
-    const doFlash = (s) => burnMode === 'blecan' ? burnFlashBleCan(s)
-                         : state.isCAN          ? burnFlashCan(s)
-                         :                        burnFlashUart(s);
-
-    if (versionState === 0) {
-      burnOk = await doFlash(sig);
-    } else if (versionState === 1) {
-      const jumped = await burnJumpToBootLoader(sig);
-      if (!jumped) { log('❌ Jump to BootLoader 失敗'); return; }
-      await sleep(800);
-      const stateAfter = await burnCheckFirmware(sig);
-      if (stateAfter === 0) {
-        burnOk = await doFlash(sig);
-      } else {
-        log('❌ Jump to BootLoader 後仍非 Bootloader 狀態');
-        return;
-      }
-    } else {
-      log('❌ 無回應 Or SIG Error!');
-      return;
-    }
-
+    const burnOk = await burnProgramLines(sig, burnState.lines);
+    if (burnOk === null) return;
     if (!burnOk) { log('❌ 燒錄失敗  耗時: ' + burnElapsed()); return; }
 
     setBurnProgress(100, '完成');
@@ -2824,6 +2853,597 @@ document.getElementById('btnBurn').addEventListener('click', async () => {
     setBurnBusy(false);
     setBusy(false);
   }
+});
+
+// ─────────────────────────────────────────────────────────────
+//  Motor parameter auto-ID  (CAN only)
+//  Protocol, result decoding and register mapping live in motorid.js
+// ─────────────────────────────────────────────────────────────
+let midRunning        = false;   // the sequence (or a restore retry) is in progress
+let midRestorePending = false;   // the controller may be left without its original firmware
+let midAbortRequested = false;
+let midStage          = '';      // midRunSequence() stage: decides what 中止 can still do
+const midFiles = { restore: null, fw: null };   // HEX files picked in the modal: { name, lines, sig, major, minor }
+let midCtx  = null;   // last run: { sig, origVersion, restore, args, old, startedAt }
+let midLast = null;   // last outcome: { out, res, regs, notes, warnings, diag }
+
+const MID_FW_DIR = 'motorid/';   // <SIG>_motorid.hex, served next to index.html
+const MID_STAGE_TEXT = {
+  'burn-mid': '燒錄量測韌體', hello: '等待量測韌體啟動', measure: '量測中',
+  results: '讀取量測結果', restore: '燒回原韌體',
+};
+const MID_STEP_CHECKBOXES = [
+  ['chkMidStepRs', MID_S_RS], ['chkMidStepL', MID_S_L], ['chkMidStepBw', MID_S_BW],
+  ['chkMidStepSpin', MID_S_SPIN], ['chkMidStepTau', MID_S_TAU],
+];
+// Inputs prefilled from the parameter list by address
+const MID_PREFILL = [['midPoles', 0x0106], ['midPpr', 0x0120]];
+const MID_HW_PARA_ADDR  = 0x02A0;
+const MID_RT_AS_SPD_SIG = 0x0800;   // 0x02A0 bit11: wheel-speed pulses on the motor-temperature line
+
+function midAppendLog(msg) {
+  const el = document.getElementById('midLog');
+  el.value += msg + '\n';
+  el.scrollTop = el.scrollHeight;
+}
+
+// Modal log panel + main status log. While the flow runs, log() already mirrors
+// every line into the panel (logMirror), so this only adds it when idle.
+function midLog(msg) {
+  if (!logMirror) midAppendLog(msg);
+  log(msg);
+}
+
+function setMidProgress(pct, label = '') {
+  document.getElementById('midProgressBar').style.width   = pct + '%';
+  document.getElementById('midProgressLabel').textContent = label;
+}
+
+function midUpdateButtons() {
+  const start = document.getElementById('btnMidStart');
+  start.disabled = midRunning;
+  start.textContent = midRunning ? '進行中...' : '▶ 開始';
+
+  // 中止 acts until the measurement has ended; the restore burn is never interrupted
+  const abortable = midRunning && ['burn-mid', 'hello', 'measure'].includes(midStage);
+  const abort = document.getElementById('btnMidAbort');
+  abort.disabled = !abortable || midAbortRequested;
+  abort.textContent = midAbortRequested && midRunning ? '中止中...' : '⏹ 中止';
+
+  const restore = document.getElementById('btnMidRestore');
+  restore.style.display = midRestorePending && !midRunning ? '' : 'none';
+
+  ['midPoles', 'midITest', 'midPpr', 'selMidFwd', 'selMidWheelSrc', 'chkMidSafety',
+   'btnMidPickRestore', 'btnMidPickFw', ...MID_STEP_CHECKBOXES.map(c => c[0])]
+    .forEach(id => { document.getElementById(id).disabled = midRunning; });
+  const hasRegs = !!(midLast && midLast.regs.length);
+  document.getElementById('btnMidApply').disabled = midRunning || !hasRegs;
+  document.getElementById('btnMidJson').disabled  = midRunning || !midLast;
+}
+
+/** Current value of a parameter by address, or null when the list holds no real value for it. */
+function midParamValue(address) {
+  if (state.hrListSource === null) return null;
+  const item = state.hrList.find(h => h.address === address);
+  if (!item || item.unsupported || (OPTIONAL_ADDRESSES[address] && !item.valueKnown)) return null;
+  return item.data & 0xFFFF;
+}
+
+/** Fill the modal inputs from the parameter list. force = overwrite what the user typed. */
+function midPrefill(force) {
+  for (const [id, address] of MID_PREFILL) {
+    const el = document.getElementById(id);
+    if (!force && el.dataset.touched) continue;
+    const v = midParamValue(address);
+    el.value = v === null ? '' : v;
+    delete el.dataset.touched;
+  }
+  const src = document.getElementById('selMidWheelSrc');
+  if (force || !src.dataset.touched) {
+    const hw = midParamValue(MID_HW_PARA_ADDR);
+    if (hw !== null) src.value = (hw & MID_RT_AS_SPD_SIG) ? '1' : '0';
+    delete src.dataset.touched;
+  }
+}
+
+['midPoles', 'midPpr', 'selMidWheelSrc'].forEach(id => {
+  const el = document.getElementById(id);
+  ['input', 'change'].forEach(ev => el.addEventListener(ev, () => { el.dataset.touched = '1'; }));
+});
+
+function midReadInputs() {
+  const int = (id) => {
+    const s = document.getElementById(id).value.trim();
+    return /^\d+$/.test(s) ? parseInt(s, 10) : NaN;
+  };
+  let steps = 0;
+  for (const [id, bit] of MID_STEP_CHECKBOXES) if (document.getElementById(id).checked) steps |= bit;
+  return {
+    poles: int('midPoles'), iTest: int('midITest'), ppr: int('midPpr'),
+    fwd: parseInt(document.getElementById('selMidFwd').value, 10),
+    wheelSrc: parseInt(document.getElementById('selMidWheelSrc').value, 10),
+    tauF0: 0,   // automatic release speed
+    steps,
+  };
+}
+
+/** Values of the parameter list that are really known (address → value), for 原值 and the mapping. */
+function midOldRegisters() {
+  const old = {};
+  for (const h of state.hrList) {
+    if (h.unsupported || (OPTIONAL_ADDRESSES[h.address] && !h.valueKnown)) continue;
+    old[h.address] = h.data & 0xFFFF;
+  }
+  return old;
+}
+
+function midIo() {
+  return {
+    serial: state.serial, sleep, now: () => Date.now(), log,
+    replyMs: state.serial === state.bleSerial ? 1000 : 300,   // BLE bridge adds latency
+  };
+}
+
+// ── HEX files ──
+
+function midPickHex(kind) {
+  pickFile('.hex,.txt,.bin', async (file) => {
+    const nameEl = document.getElementById(kind === 'restore' ? 'midRestoreName' : 'midFwName');
+    const lines = burnParseHex(await file.text());
+    const hdr = midParseHexHeader(lines[0]);
+    const isMidFw = hdr && hdr.major === MID_APP_VER_MAJOR;
+    const problem = !hdr ? '第一行格式不符 (@@<SIG8>v<VV>.<vv>)'
+      : kind === 'restore' && isMidFw  ? '這是量測韌體 (v99.xx)，不是原本的韌體'
+      : kind === 'fw'      && !isMidFw ? '不是量測韌體（版本應為 v99.xx）'
+      : null;
+    if (problem) {
+      midFiles[kind] = null;
+      nameEl.textContent = `❌ ${file.name}：${problem}`;
+      midLog(`❌ ${file.name}：${problem}`);
+      return;
+    }
+    midFiles[kind] = { name: file.name, lines, ...hdr };
+    nameEl.textContent = `${file.name}（${hdr.sig} ${midFmtVersion(hdr)}，${lines.length} 行）`;
+  });
+}
+
+/** Fetch motorid/<SIG>_motorid.hex. Returns { name, lines, sig, major, minor } or null. */
+async function midFetchFirmware(sig) {
+  const url = MID_FW_DIR + sig + '_motorid.hex';
+  try {
+    const r = await fetch(url, { cache: 'no-store' });
+    if (!r.ok) { log(`量測韌體 ${url} 下載失敗（HTTP ${r.status}）`); return null; }
+    const lines = burnParseHex(await r.text());
+    const hdr = midParseHexHeader(lines[0]);
+    if (!hdr) { log(`量測韌體 ${url} 下載到的內容不是 HEX 檔`); return null; }
+    return { name: url, lines, ...hdr };
+  } catch (e) {
+    log(`量測韌體 ${url} 下載失敗（${e.message}）`);
+    return null;
+  }
+}
+
+// ── Burn / check with the normal burn routines ──
+
+/** burnCheckFirmware() plus the version it reported: { state, major, minor }. */
+async function midCheckFw(sigBytes) {
+  const st = await burnCheckFirmware(sigBytes);
+  return { state: st, ...(burnLastFwVersion || {}) };
+}
+
+/** Burn a parsed HEX file and start it. Returns true once the new firmware answers as App. */
+async function midBurn(file) {
+  const sig = burnGetSig(file.lines[0], !state.isCAN);
+  const t0 = Date.now();
+  burnState.cancelRequested = false;
+  setBurnProgress(0, '');
+  log('燒錄 ' + file.name + ' ...');
+  const ok = await burnProgramLines(sig, file.lines);
+  if (!ok) { log('❌ 燒錄失敗：' + file.name); return false; }
+  setBurnProgress(100, '完成');
+  log(`✅ 燒錄完成：${file.name}  耗時: ${((Date.now() - t0) / 1000).toFixed(1)} 秒`);
+  return burnJumpToApp(sig);
+}
+
+// ── Sequence ──
+
+async function runMotorAutoId() {
+  if (midRunning) return;
+  document.getElementById('midLog').value = '';
+
+  // Pre-checks that send nothing to the controller
+  if (!state.serial.isOpen || !state.isCAN) { midLog('請先以 CAN 模式開啟連線'); return; }
+  if (isOperationRunning()) { midLog('其他作業進行中，請稍候再試'); return; }
+  if (drvMonitorActive) { midLog('請先停止 Driver Status 監控再進行量測'); return; }
+  if (!state.hrList.length) { midLog('請先載入 parameter.ini'); return; }
+  if (state.showPara) { midLog('請先取消勾選「顯示比較參數」：量測結果是套用到主參數表'); return; }
+  const restore = midFiles.restore;
+  if (!restore) { midLog('請先選擇「原本的韌體檔」：量測結束後要用它把控制器燒回原本的韌體'); return; }
+  if (!document.getElementById('chkMidSafety').checked) {
+    midLog('請先確認並勾選「車已架起、輪子可空轉、周圍淨空、有人顧電源開關」');
+    return;
+  }
+
+  midRunning = true;
+  midAbortRequested = false;
+  midStage = '';
+  midLast = null;
+  midRenderResults();
+  logMirror = midAppendLog;
+  updateUiState();
+  midUpdateButtons();
+  setMidProgress(0, '檢查中');
+  try {
+    if (!(await midSequence(restore))) setMidProgress(0, midRestorePending ? '需要先燒回原韌體' : '');
+  } catch (e) {
+    log('❌ 量測流程異常: ' + e.message);
+    console.error(e);
+  } finally {
+    midRunning = false;
+    midStage = '';
+    logMirror = null;
+    burnProgressMirror = null;
+    updateUiState();
+    midUpdateButtons();
+  }
+}
+
+/** Returns true once the burn → measure → restore sequence has run, false when it stopped at a pre-check. */
+async function midSequence(restore) {
+  const isBle = state.serial === state.bleSerial;
+  const untouched = '量測未開始（沒有更動控制器）';
+  log('=== 馬達參數自動量測 ===');
+
+  // ── 1. What is on the controller now ──
+  const sigBytes = burnGetSig(restore.lines[0], false);
+  const fw = await midCheckFw(sigBytes);
+  if (fw.state === 2) {
+    log('❌ 控制器沒有回應版本查詢。' + untouched +
+        (isBle ? '。BLE：讀取過參數後橋接器可能濾掉燒錄訊框，請重新連線後再試' : ''));
+    return false;
+  }
+  if (fw.state === 0 || fw.major === MID_APP_VER_MAJOR) {
+    // A previous run (or burn) died half-way: the only thing to do is put the firmware back
+    midCtx = { sig: null, origVersion: null, restore, args: null, old: {}, startedAt: new Date() };
+    midRestorePending = true;
+    log(fw.state === 0
+      ? '⚠ 控制器停在 Bootloader（上一次燒錄沒有完成）。'
+      : `⚠ 控制器上是量測韌體 ${midFmtVersion(fw)}（上一次量測沒有走完）。`);
+    log(`→ 不進行量測。請確認「原本的韌體檔」（${restore.name}，${restore.sig} ${midFmtVersion(restore)}）` +
+        '正確後，按「重新燒回原韌體」。');
+    return false;
+  }
+  const origVersion = { major: fw.major, minor: fw.minor };
+  log('控制器目前韌體：' + midFmtVersion(origVersion));
+
+  // ── 2. Parameters must be this controller's ──
+  if (state.hrListSource === null) {
+    log('尚未讀取參數 → 先讀取參數...');
+    const readOk = await performRead();
+    if (!readOk || state.hrListSource !== 'read') { log('❌ 參數讀取沒有完成。' + untouched); return false; }
+    document.getElementById('modalResult').style.display = 'none';
+    midPrefill(false);
+  } else if (isBle) {
+    log('BLE 模式：略過裝置 SIG 比對，沿用參數表的 SIG');
+  } else {
+    const dev = await readDeviceSig();
+    if (dev.sig === null) { log('❌ 無法讀取裝置 SIG' + dev.failedIdx + '。' + untouched); return false; }
+    if (dev.sig !== decodeSig(state.hrList)) {
+      log(`❌ 參數表的 SIG（${decodeSig(state.hrList)}）與裝置（${dev.sig}）不符：請先「讀取參數」。` + untouched);
+      return false;
+    }
+  }
+  const sig = decodeSig(state.hrList);
+  if (!/^[A-Z0-9]{8}$/.test(sig)) { log('❌ 參數表的 SIG 無效。' + untouched); return false; }
+  log('控制器 SIG：' + sig);
+
+  // ── 3. The restore file must be this controller's firmware ──
+  if (restore.sig !== sig) {
+    log(`❌ 原本的韌體檔 ${restore.name} 是 ${restore.sig} 的韌體，控制器是 ${sig}：請選擇正確的檔案。` + untouched);
+    return false;
+  }
+  if (!midSameVersion(restore, origVersion)) {
+    const msg = `原本的韌體檔是 ${midFmtVersion(restore)}，控制器目前是 ${midFmtVersion(origVersion)}。\n\n` +
+                `量測結束後控制器會被燒成 ${midFmtVersion(restore)}，不是現在的版本。\n\n確定要繼續嗎？`;
+    if (!confirm(msg)) { log('已取消。' + untouched); return false; }
+    log(`⚠ 使用者確認：量測後燒回 ${midFmtVersion(restore)}（控制器目前 ${midFmtVersion(origVersion)}）`);
+  }
+
+  // ── 4. Inputs ──
+  const args = midReadInputs();
+  const errors = midCheckStartArgs(args);
+  if (errors.length) {
+    errors.forEach(e => log('❌ ' + e));
+    log(untouched);
+    return false;
+  }
+
+  // ── 5. Motor-ID firmware: served file first, manual pick when that fails ──
+  let fwFile = await midFetchFirmware(sig);
+  if (!fwFile) {
+    document.getElementById('midFwRow').style.display = '';
+    fwFile = midFiles.fw;
+    if (!fwFile) {
+      log(`→ 請在「量測韌體檔」手動選擇 ${sig}_motorid.hex 後再按「開始」。` + untouched);
+      return false;
+    }
+    log('改用手動選擇的量測韌體檔：' + fwFile.name);
+  }
+  if (fwFile.sig !== sig) {
+    log(`❌ 量測韌體 ${fwFile.name} 是 ${fwFile.sig} 用的，控制器是 ${sig}。` + untouched);
+    return false;
+  }
+  if (fwFile.major !== MID_APP_VER_MAJOR) {
+    log(`❌ ${fwFile.name}（${midFmtVersion(fwFile)}）不是量測韌體（版本應為 v99.xx）。` + untouched);
+    return false;
+  }
+  log(`量測韌體：${fwFile.name}（${fwFile.sig} ${midFmtVersion(fwFile)}）`);
+
+  // ── 6. Burn → measure → always restore ──
+  midCtx = { sig, origVersion, restore, args, old: midOldRegisters(), startedAt: new Date() };
+  log(`量測設定：極數 ${args.poles}，測試電流 ${args.iTest} A，輪速感測 ${args.ppr} 脈波/圈` +
+      `（${args.wheelSrc ? '馬達溫度線' : 'RPM 腳'}），前進方向 ${['自動（輪速感測）', '電氣角正轉', '電氣角負轉'][args.fwd]}，` +
+      `步驟 ${midStepNames(args.steps).join('、')}`);
+  if (args.ppr === 0) log('⚠ 輪速感測每圈脈波數為 0：不會量齒比');
+
+  midRestorePending = true;   // from here on the controller may be left without its firmware
+  burnProgressMirror = (pct, label) =>
+    setMidProgress(pct, (MID_STAGE_TEXT[midStage] || '') + (label ? '  ' + label : ''));
+  let lastPhase = -1, lastFault = 0;
+  const out = await midRunSequence(midIo(), {
+    burnMid:     () => midBurn(fwFile),
+    burnRestore: () => midBurn(restore),
+    checkFw:     () => midCheckFw(sigBytes),
+  }, {
+    args, origVersion, restoreVersion: { major: restore.major, minor: restore.minor },
+  }, {
+    onStage: (s) => {
+      midStage = s;
+      midUpdateButtons();
+      setMidProgress(0, MID_STAGE_TEXT[s] || '');
+    },
+    // Called from the STATUS poll loop: must never block (no alert / confirm)
+    onStatus: (st) => {
+      if (st.phase !== lastPhase) {
+        lastPhase = st.phase;
+        if (MID_PH_LOG[st.phase]) log(MID_PH_LOG[st.phase]);
+      }
+      if (st.fault !== lastFault) {
+        lastFault = st.fault;
+        if (st.fault) log('⚠ 量測韌體保護：' + midFaultTexts(st.fault).join('、'));
+      }
+      setMidProgress(st.progress,
+        `量測中：${MID_PH_TEXT[st.phase] ?? st.phase}  ${st.progress}%  Vdc ${st.vdc.toFixed(1)} V`);
+    },
+    onResultProgress: (done, total) => setMidProgress(Math.round(done * 100 / total), `讀取量測結果 ${done}/${total}`),
+    abortRequested: () => midAbortRequested,
+  });
+
+  // ── 7. Results ──
+  midLast = { out, res: null, regs: [], notes: [], warnings: [], diag: [] };
+  if (out.words) {
+    const res = midDecodeResults(out.words);
+    const { regs, notes } = midBuildRegisters(res, midCtx.old, args.poles);
+    Object.assign(midLast, { res, regs, notes, warnings: midWarningTexts(res.warn), diag: midDiagnostics(res, args.poles) });
+    log('已完成的步驟：' + (midStepNames(res.valid).join('、') || '無'));
+    midLast.warnings.forEach(w => log('⚠ ' + w));
+    notes.forEach(n => log(n));
+  }
+  midRenderResults();
+
+  await midReportRestore(out.restore);
+  if (out.restore.ok && midLast.regs.length)
+    log('量測值尚未寫入控制器：確認下表後按「套用到參數表」，再用「寫入參數」寫入。');
+  return true;
+}
+
+/** Log the outcome of the restore step; a failure is loud and leaves the retry button showing. */
+async function midReportRestore(r) {
+  midRestorePending = !r.ok;
+  if (r.ok) {
+    log('✅ ' + r.msg);
+    setMidProgress(100, r.attempted ? '完成：已燒回原韌體' : '完成');
+    // Same as the 燒錄 button: let the torque sensor broadcast again once the firmware is back
+    if (r.attempted && document.getElementById('chkTsResumeAfterBurn').checked) {
+      log('已勾選「燒錄完成後恢復力矩感測器」→ 自動送出恢復 (F1)');
+      await tsRunBusCmd(TS_BUS_RESUME);
+    }
+  } else {
+    log('❌❌❌ 原韌體【沒有】燒回去：' + r.msg);
+    log('❌ 控制器現在不能正常使用（上面可能還是量測韌體，或停在 Bootloader）。');
+    log('❌ 請保持電源與連線，按「重新燒回原韌體」再試；仍失敗時可用左側「韌體更新」載入原本的 HEX 檔燒錄。');
+    setMidProgress(0, '❌ 原韌體沒有燒回去');
+  }
+}
+
+/** 重新燒回原韌體: retry just the restore step. */
+async function midRetryRestore() {
+  if (midRunning) return;
+  if (!state.serial.isOpen || !state.isCAN) { midLog('請先以 CAN 模式開啟連線'); return; }
+  if (isOperationRunning()) { midLog('其他作業進行中，請稍候再試'); return; }
+  const restore = midFiles.restore;
+  if (!restore) { midLog('請先選擇「原本的韌體檔」'); return; }
+  if (midCtx && midCtx.sig && restore.sig !== midCtx.sig) {
+    midLog(`❌ 原本的韌體檔 ${restore.name} 是 ${restore.sig} 的韌體，控制器是 ${midCtx.sig}：請選擇正確的檔案`);
+    return;
+  }
+
+  midRunning = true;
+  midStage = 'restore';
+  logMirror = midAppendLog;
+  burnProgressMirror = (pct, label) => setMidProgress(pct, MID_STAGE_TEXT.restore + (label ? '  ' + label : ''));
+  updateUiState();
+  midUpdateButtons();
+  try {
+    log('=== 重新燒回原韌體 ===');
+    const sigBytes = burnGetSig(restore.lines[0], false);
+    const r = await midRestoreFirmware(midIo(), {
+      burnRestore: () => midBurn(restore),
+      checkFw:     () => midCheckFw(sigBytes),
+    }, {
+      origVersion: midCtx ? midCtx.origVersion : null,
+      restoreVersion: { major: restore.major, minor: restore.minor },
+    });
+    await midReportRestore(r);
+  } catch (e) {
+    log('❌ 燒回原韌體異常: ' + e.message);
+    console.error(e);
+  } finally {
+    midRunning = false;
+    midStage = '';
+    logMirror = null;
+    burnProgressMirror = null;
+    updateUiState();
+    midUpdateButtons();
+  }
+}
+
+// ── Results ──
+
+function midRenderResults() {
+  const has = !!(midLast && midLast.res);
+  document.getElementById('midResult').style.display = has ? '' : 'none';
+  if (!has) return;
+
+  const warnEl = document.getElementById('midWarnings');
+  warnEl.innerHTML = '';
+  const lines = [];
+  if (midLast.out.error) lines.push('✗ ' + midLast.out.error + '（只有已完成的步驟有結果）');
+  midLast.warnings.forEach(w => lines.push('⚠ ' + w));
+  lines.push(...midLast.notes);
+  if (!midLast.regs.length) lines.push('沒有可套用的量測值');
+  for (const text of lines) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    warnEl.appendChild(div);
+  }
+
+  const table = document.createElement('table');
+  table.className = 'cfg-table mid-table';
+  const addRow = (cells, tag, parent) => {
+    const tr = document.createElement('tr');
+    cells.forEach((text, k) => {
+      const cell = document.createElement(tag);
+      cell.textContent = text;
+      if (tag === 'td' && k === 3) cell.className = 'mid-new';
+      tr.appendChild(cell);
+    });
+    parent.appendChild(tr);
+  };
+  const thead = document.createElement('thead');
+  addRow(['位址', '參數', '原值', '量測值'], 'th', thead);
+  const tbody = document.createElement('tbody');
+  // 0x0108 is a bit field: show it in hex as well
+  const show = (address, v) => v === null ? '' : address === 0x0108 ? `${v} (${fmtHex(v, 4)})` : String(v);
+  for (const r of midLast.regs) {
+    addRow(['0x' + addrHex4(r.address), r.name, show(r.address, r.old), show(r.address, r.value)], 'td', tbody);
+  }
+  table.appendChild(thead);
+  table.appendChild(tbody);
+  const wrap = document.getElementById('midTableWrap');
+  wrap.innerHTML = '';
+  wrap.appendChild(table);
+
+  document.getElementById('midDiag').textContent = midLast.diag.join('\n');
+}
+
+/**
+ * 套用到參數表: put the measured values into state.hrList the way a manual edit
+ * does (commitInput() in ui.js: same range rule, same onParamChange()). Nothing
+ * is written to the controller — that stays with the normal 寫入參數 flow.
+ */
+function midApplyToParams() {
+  if (!midLast || !midLast.regs.length) return;
+  if (isOperationRunning()) { midLog('其他作業進行中，請稍候再試'); return; }
+  let applied = 0;
+  const skipped = [];
+  for (const r of midLast.regs) {
+    const idx  = state.hrList.findIndex(h => h.address === r.address);
+    const item = state.hrList[idx];
+    const addr = addrHex4(r.address);
+    if (!item)           { skipped.push(`${addr}（參數表沒有這個位址）`); continue; }
+    if (!item.writeable) { skipped.push(`${addr}（唯讀）`); continue; }
+    if (r.value < item.lowerBound || r.value > item.upperBound) {
+      skipped.push(`${addr} = ${r.value}（超出範圍 ${item.lowerBound}–${item.upperBound}）`);
+      continue;
+    }
+    item.data = r.value;
+    onParamChange(idx, r.value);
+    if (item.rowEl) item.rowEl.classList.add('param-row-updated');
+    applied++;
+  }
+  refreshAllDisplays(state);
+  midLog(`已套用 ${applied} 個量測值到參數表（尚未寫入控制器：確認後請按「寫入參數」）`);
+  if (skipped.length) midLog('⚠ 未套用：' + skipped.join('、'));
+}
+
+function midDownloadJson() {
+  if (!midLast || !midCtx) return;
+  const { out } = midLast;
+  const t = midCtx.startedAt;
+  const p2 = (n) => n.toString().padStart(2, '0');
+  const stamp = `${t.getFullYear()}${p2(t.getMonth() + 1)}${p2(t.getDate())}-${p2(t.getHours())}${p2(t.getMinutes())}`;
+  const regMap = (pick) => Object.fromEntries(
+    midLast.regs.filter(r => pick(r) !== null).map(r => ['0x' + addrHex4(r.address), pick(r)]));
+  const data = {
+    tool: 'Endex eBike Tool ' + APP_VERSION,
+    timestamp: t.toISOString(),
+    controller: { sig: midCtx.sig, firmware: midFmtVersion(midCtx.origVersion) },
+    motorIdFirmware: out.hello,
+    inputs: midCtx.args,
+    error: out.error,
+    lastStatus: out.run ? out.run.last : null,
+    warnings: midLast.warnings,
+    notes: midLast.notes,
+    results: out.words ? midResultsByName(out.words) : null,   // null inside = NaN (not measured)
+    resultWords: out.words ? out.words.map(w => fmtHex(w, 8)) : null,
+    oldRegisters: regMap(r => r.old),
+    newRegisters: regMap(r => r.value),
+    restore: { ...out.restore, versionText: out.restore.version ? midFmtVersion(out.restore.version) : null },
+  };
+  downloadText(JSON.stringify(data, null, 1), `motor_id_${midCtx.sig}_${stamp}.json`);
+  midLog('量測結果 JSON 已下載');
+}
+
+// ── Wiring ──
+
+document.getElementById('btnMotorAutoId').addEventListener('click', () => {
+  if (!state.isCAN) { alert('馬達參數自動量測僅支援 CAN 模式\n請先選擇 CAN 並開啟序列埠'); return; }
+  if (!state.serial.isOpen) { alert('請先開啟序列埠'); return; }
+  midPrefill(true);
+  midUpdateButtons();
+  document.getElementById('modalMotorId').style.display = 'flex';
+});
+
+document.querySelectorAll('[data-close="modalMotorId"]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (midRunning) { midAppendLog('流程進行中，無法關閉視窗（要停止量測請按「中止」）'); return; }
+    if (midRestorePending && !confirm('原本的韌體還沒有燒回去，控制器現在不能正常使用。\n\n' +
+        '確定要關閉這個視窗嗎？\n（之後重新開啟並按「開始」，會直接提供「重新燒回原韌體」）')) return;
+    document.getElementById('modalMotorId').style.display = 'none';
+  });
+});
+
+document.getElementById('btnMidStart').addEventListener('click', runMotorAutoId);
+document.getElementById('btnMidRestore').addEventListener('click', midRetryRestore);
+document.getElementById('btnMidPickRestore').addEventListener('click', () => midPickHex('restore'));
+document.getElementById('btnMidPickFw').addEventListener('click', () => midPickHex('fw'));
+document.getElementById('btnMidApply').addEventListener('click', midApplyToParams);
+document.getElementById('btnMidJson').addEventListener('click', midDownloadJson);
+
+document.getElementById('btnMidAbort').addEventListener('click', () => {
+  if (!midRunning || midAbortRequested) return;
+  midAbortRequested = true;
+  log(midStage === 'measure'
+    ? '⏹ 使用者中止：送出 ABORT，等量測韌體停止...'
+    : '⏹ 使用者中止：目前步驟完成後不進行量測，直接燒回原韌體');
+  midUpdateButtons();
+});
+
+// Background tabs get their timers throttled, which starves the STATUS polls
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && midRunning && midStage === 'measure')
+    log('⚠ 分頁被切到背景：瀏覽器會放慢計時器，量測韌體可能因為收不到輪詢而自動中止');
 });
 
 // ─────────────────────────────────────────────────────────────

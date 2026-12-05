@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**Endex eBike Tool** (`APP_VERSION` in [js/app.js](js/app.js) — currently v1.5.21) — A browser-based parameter configuration and firmware management utility for eBike motor controllers. Communicates with controllers over UART or CAN (via Web Serial API) or over BLE (via Web Bluetooth, bridged to UART by an ESP32-H2).
+**Endex eBike Tool** (`APP_VERSION` in [js/app.js](js/app.js) — currently v1.5.22) — A browser-based parameter configuration and firmware management utility for eBike motor controllers. Communicates with controllers over UART or CAN (via Web Serial API) or over BLE (via Web Bluetooth, bridged to UART by an ESP32-H2).
 
 ## Running the App
 
@@ -17,7 +17,11 @@ python -m http.server 8080
 
 Then open `http://localhost:8080` in Chrome (Web Serial API is Chrome/Edge only).
 
-There is no build, lint, or test tooling (no `package.json`); verification is manual in the browser against real hardware.
+There is no build or lint tooling (no `package.json`); verification is manual in the browser against real hardware. The one exception is the motor-ID logic, which has a plain-Node test against a simulated firmware:
+
+```powershell
+node test/motorid_sim.test.js                      # optional argument: path to the firmware's mid_shared.h to cross-check the MID_* constants
+```
 
 ## Change Conventions
 
@@ -42,10 +46,13 @@ js/
   app.js                — Main orchestrator: state, event handlers, connection workflow, keyboard shortcuts
   ui.js                 — Dynamic tab/row generation from INI data; modal controllers
   protocol.js           — UART, CAN, BLE-CAN packet builders/parsers (params, driver status, calibration, firmware burn)
+  motorid.js            — Motor-ID firmware (馬達參數自動量測): MID_* constants copied from the firmware's mid_shared.h, CAN tool protocol, result → register mapping, burn → measure → restore sequence. No DOM access (UI glue is in app.js)
   serial.js             — Web Serial API wrapper with buffered frame reading
   ble.js                — Web Bluetooth wrapper (BleManager) — same interface as SerialManager
   ini.js                — INI parser/serializer; HRItem struct definition
   paramData.js          — EMBEDDED_PARAM_INI: parameter.ini text embedded per model, for file:// fallback
+test/
+  motorid_sim.test.js   — Node test for motorid.js against a simulated motor-ID firmware
 esp32h2/
   ble_bridge/ble_bridge.ino — ESP32-H2 (NimBLE) firmware: transparent BLE↔UART bridge to the motor controller
 ```
@@ -87,6 +94,10 @@ Each parameter entry from `parameter.ini` becomes an HRItem with: `name`, `addre
 - **CAN (Tool_R) frame**: `0xFA 0x0D + ID(4B LE) + Len(1B) + Data(8B)` = 15 bytes total
 - **BLE-CAN**: reuses the CAN Tool_R framing over the `BleManager` channel instead of Web Serial.
 - Also builds: driver-status CAN requests (fault/status/assist/distance), motor calibration start/poll commands, SIG/SN string encode-decode, and the firmware burn protocol (separate command set per channel: UART, CAN, BLE-CAN — CRC32 poly `0x19041383`).
+
+### Motor Parameter Auto-ID (`motorid.js` + "Motor parameter auto-ID" section of `app.js`)
+
+CAN only. `runMotorAutoId()` (app.js) does the pre-checks, then `midRunSequence()` (motorid.js) burns the motor-ID firmware (`motorid/<SIG>_motorid.hex`, deployed next to `index.html`; not in this repo) with the normal burn routines (`burnProgramLines()` / `burnJumpToApp()`), talks to it on CAN ID 0xC0/0xC1 (HELLO / START / STATUS poll every 250 ms / RESULT / ABORT) and **always** burns the user-selected original firmware back in a `finally` (`midRestoreFirmware()`). The MID_* constants are a hand copy of the firmware repo's `tools/motor_id/fw/mid_shared.h` — keep the names and bump both together. The STATUS poll loop must never block (no `alert()` / `confirm()`): the firmware aborts after 1.5 s of silence.
 
 ### Operating Modes & Keyboard Shortcuts
 
