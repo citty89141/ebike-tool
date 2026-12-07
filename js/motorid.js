@@ -216,7 +216,7 @@ const MID_E_TEXT = {
   [MID_E_TAU_NO_STOP]:   'τ 測試：轉子 20 秒內沒有停下來',
   [MID_E_TAU_PLL]:       'τ 測試：PLL 沒有跟上轉子，零電流不在轉子座標上',
   [MID_E_TAU_RUNAWAY1]:  'τ 測試：用板子預設 τ 補償時「0 A」仍把轉子往上推，τ 遠大於預設（板子不是 S15P／S26？）；不輸出 0x0125',
-  [MID_E_TAU_NO_BANDS]:  'τ 測試：沒有完整的轉速帶（滑行太快或霍爾紀錄不足）',
+  [MID_E_TAU_NO_BANDS]:  'τ 測試：沒有完整的轉速帶（滑行太快或霍爾紀錄不足；自動設定時已升高釋放轉速重試過）',
   [MID_E_TAU_RUNAWAY2]:  'τ 測試：第二個 τ 補償時轉速上升；不輸出 0x0125',
   [MID_E_BAD_ISR_FREQ]:  'ISR 頻率不在預期範圍',
   [MID_E_BAD_VDC]:       '電池電壓不合理',
