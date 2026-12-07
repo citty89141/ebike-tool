@@ -791,7 +791,8 @@ async function midRunSequence(io, deps, cfg, hooks = {}) {
     stage('hello');
     out.hello = await midHello(io);
     if (!out.hello) {
-      out.error = `量測韌體沒有回應 HELLO（等了 ${MID_HELLO_TIMEOUT_MS / 1000} 秒）`;
+      out.error = `量測韌體沒有回應 HELLO（等了 ${MID_HELLO_TIMEOUT_MS / 1000} 秒）。` +
+        '舊版 ToolR／ToolB 會濾掉量測韌體的回應：ToolR 需 Ver 1.15 以上、ToolB 需 1.1.11 以上';
       return out;
     }
     if (out.hello.version !== MID_VERSION) {
