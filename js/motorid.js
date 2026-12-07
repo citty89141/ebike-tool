@@ -229,14 +229,14 @@ const MID_E_TEXT = {
 
 const MID_W_TEXT = [
   [MID_W_SPIN_PARTIAL, '轉動測試中途中斷，Ke / 霍爾 / 齒比只根據已完成的量測點'],
-  [MID_W_DIR_UNKNOWN,  '輪速感測無法判斷前進方向（兩個方向都會帶動、或都不會帶動輪子）：假設電氣角正轉為前進，0x0108 bit5 保留原值'],
+  [MID_W_DIR_UNKNOWN,  '輪速感測無法判斷前進方向（兩個方向都會帶動、或都不會帶動輪子；高轉速下兩邊的輪速也沒有差別）：假設電氣角正轉為前進，0x0108 bit5 保留原值'],
   [MID_W_LD_FREQ,      'Ld 在兩個頻率相差超過 20 %，可能有渦流或飽和效應'],
   [MID_W_LQ_FREQ,      'Lq 在兩個頻率相差超過 20 %，可能有渦流或飽和效應'],
   [MID_W_TAU_WEAK,     'τ：兩次補償的減速差不到兩次關閘差的 3 倍，量測不可靠；不輸出 0x0125'],
   [MID_W_TAU_RANGE,    'τ 超出 0–50 µs；不輸出 0x0125'],
   [MID_W_TAU_VERIFY,   'τ：驗證時減速仍和關閘不一致（滑行不是線性、或摩擦在測試中變化）；不輸出 0x0125'],
   [MID_W_TAU_WHEEL,    '滑行時輪速感測有脈波：轉子帶著車輪（沒有單向離合器，或方向判斷錯），慣量大、訊號較小'],
-  [MID_W_NO_GEAR,      '齒比無法量（輪速感測沒有脈波）'],
+  [MID_W_NO_GEAR,      '齒比無法量（輪速脈波太少：長視窗內不到 3 個）'],
   [MID_W_HALL_SPREAD,  '霍爾各狀態算出的偏移相差超過 10°，霍爾裝配或訊號可能有問題'],
   [MID_W_RS_SPREAD,    'Rs 三個相軸相差超過 10 %，相線或接點可能接觸不良'],
 ];
@@ -690,7 +690,7 @@ function midDiagnostics(res, polesInput) {
     lines.push((Number.isFinite(s.fwd) && s.fwd !== 0
       ? `  帶動車輪的方向：電氣角${s.fwd > 0 ? '正' : '負'}轉`
       : '  帶動車輪的方向：未知') + `（輪速 + ${n(s.wheelPos, 2)} / − ${n(s.wheelNeg, 2)} 脈波/s）`);
-    lines.push(Number.isFinite(s.gear) && s.gear > 0 ? `  齒比 ${n(s.gear, 3)}` : '  齒比無法量（輪速感測沒有脈波）');
+    lines.push(Number.isFinite(s.gear) && s.gear > 0 ? `  齒比 ${n(s.gear, 3)}` : '  齒比無法量（輪速脈波太少：長視窗內不到 3 個）');
   }
 
   if (res.valid & MID_S_TAU) {
