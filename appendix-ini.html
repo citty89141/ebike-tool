@@ -211,7 +211,7 @@ Key_pagenum= 05</pre>
   <div class="box-label">ℹ Key_address 特別說明</div>
   <ul>
     <li>位址範圍 <code>0x0000</code>–<code>0x0020</code> 被視為系統保留（SIG、SN），寫入流程自動跳過。</li>
-    <li>位址 <code>0x0090</code>–<code>0x0092</code>（Fault Story、Warning Story 等）在頁籤 <code>00</code>（SIG Para）顯示，工程模式才可見。</li>
+    <li>位址 <code>0x0090</code>–<code>0x0092</code>（故障歷史 Fault／Warning Story 與清除）不放在 INI，由側欄「裝置監控 → 📋 故障歷史」讀取與清除。</li>
     <li>位址需為有效的 16-bit 無號整數（<code>0000</code>–<code>FFFF</code>），建議統一大寫。</li>
   </ul>
 </div>

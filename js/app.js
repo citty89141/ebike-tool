@@ -11,7 +11,7 @@
 
 // All dependencies loaded via <script> tags in index.html
 
-const APP_VERSION = 'v1.5.21';
+const APP_VERSION = 'v1.5.23';
 
 // ─────────────────────────────────────────────────────────────
 //  Application state
@@ -94,6 +94,7 @@ function updateUiState() {
   setCtl('btnWrite', !connected || running, running ? busyMsg : connMsg);
 
   const canMsg = !connected ? connMsg : running ? busyMsg : '僅支援 CAN 模式';
+  setCtl('btnFaultHistory', !connected || running, running ? busyMsg : connMsg);
   ['btnDriverStatus', 'btnCalibrate', 'btnCalTrigger', 'btnTsDetect', 'btnTsSilent', 'btnTsResume'].forEach(id =>
     setCtl(id, !connected || !state.isCAN || running, canMsg));
 
@@ -1948,6 +1949,257 @@ document.getElementById('btnDrvLogExport').addEventListener('click', () => {
   const ts = new Date().toISOString().slice(0,19).replace(/[T:]/g, '-');
   downloadText(csv, 'drive_current_' + ts + '.csv');
   log('電流 Log 已下載，共 ' + drvCurrentLog.length + ' 筆');
+});
+
+// ─────────────────────────────────────────────────────────────
+//  Fault history  (UART + CAN) — 0x0091 fault / 0x0092 warning bitmaps
+//  Clear = 0x0090 = 0xC (RAM) then 0x0555 = 1 (save). Schaca firmware
+//  saves by itself on 0x0090, so wait for 0x0555 to go idle first.
+// ─────────────────────────────────────────────────────────────
+const FH_ADDR_CLEAR = 0x0090;
+const FH_ADDR_FAULT = 0x0091;
+const FH_ADDR_WARN  = 0x0092;
+const FH_CLEAR_CODE = 0xC;
+
+// Bit names follow each line's mc_fetal_err_t / mc_normal_err_t (mc_parameter.h).
+// CAN Err codes = KD meter table (same as the ride-log analyzer); the other lines' meters differ.
+const FH_FAULT_BITS = [
+  ['過電流 OCP', 50], ['過電壓 OVP', 51], ['欠電壓 UVP', 52], ['運放電路錯誤 OPAMP', 53],
+  ['霍爾連線錯誤', 54], ['相線錯誤', 55], ['電子鎖錯誤', 56], ['踏頻感測器錯誤', 57],
+  ['力矩感測器錯誤', 58], ['油門錯誤', 59], ['霍爾換相錯誤', 60], ['通訊錯誤', 61],
+  ['啟動運轉錯誤', null],
+];
+const FH_WARN_BITS_CAN = [
+  ['控制器（MOS）過溫', 62], ['馬達過溫', 63], ['馬達堵轉', 64], ['輪鼓鎖錯誤', 65],
+  ['輪速感測器錯誤', 66], ['輪速與馬達不符', null], ['Flash 讀取錯誤', null],
+];
+// UART swaps the two over-temperature bits, has no warning bit5 and no fault bit12
+const FH_WARN_BITS_UART = [
+  ['馬達過溫', null], ['控制器（MOS）過溫', null], ['馬達堵轉', null], ['輪鼓鎖錯誤', null],
+  ['輪速感測器錯誤', null], null, ['Flash 讀取錯誤', null],
+];
+
+const FH_LINES = {
+  CAN: {
+    label: 'CAN', showCodes: true, fault: FH_FAULT_BITS, warn: FH_WARN_BITS_CAN, caution: false,
+    note: 'CAN 韌體 v3.14 起，紀錄存在 flash（fault journal），斷電不會消失。' +
+          '只有讓控制器停機（進入 FAULT）的故障才會記，而且要停機約 2 秒後、馬達停止、電壓高於 24 V 時才寫入。',
+  },
+  SCHACA: {
+    label: 'Schaca', showCodes: false, fault: FH_FAULT_BITS, warn: FH_WARN_BITS_CAN, caution: false,
+    note: 'Schaca 韌體 v3.09 起紀錄存在 flash，斷電不會消失；v3.08 以前不記錄，讀到 0 不代表沒發生過故障。',
+  },
+  UART: {
+    label: 'UART', showCodes: false, fault: FH_FAULT_BITS.slice(0, 12), warn: FH_WARN_BITS_UART, caution: true,
+    note: 'UART 韌體（到 v3.14 為止）沒有記錄故障歷史的功能，這裡讀到的一律是 0，不代表沒發生過故障。',
+  },
+};
+
+let fhRunning = false;
+let fhLine = null;   // key of FH_LINES for the connected controller
+
+/** SIG product ID → FH_LINES key; falls back to the selected model when the SIG read fails. */
+function fhLineOf(sig) {
+  const id = (sig || '').slice(0, 8);
+  if (/^ENEBDV(01|11)$/.test(id)) return 'UART';
+  if (id === 'ENEBDV04') return 'SCHACA';
+  if (/^ENEBDV(02|12)$/.test(id)) return 'CAN';
+  const model = currentModel();
+  return model === 'ENEBDV01' ? 'UART' : model === 'ENEBDV04' ? 'SCHACA' : state.isCAN ? 'CAN' : 'UART';
+}
+
+function fhReadReg(addr) {
+  return retryOp(3,
+    () => state.isCAN ? readCanParam(addr) : readUartParam(addr),
+    () => state.isCAN ? lastCanReadRejected : lastUartReadRejected);
+}
+
+function fhSetStatus(text, kind = '') {
+  const el = document.getElementById('fhStatus');
+  el.textContent = text;
+  el.className = 'fh-status' + (kind ? ' ' + kind : '');
+}
+
+function fhSetButtons() {
+  const connected = !!(state.serial && state.serial.isOpen);
+  ['btnFhRead', 'btnFhClear'].forEach(id => {
+    document.getElementById(id).disabled = fhRunning || !connected;
+  });
+}
+
+/** Names of the set bits ([] = none); undefined bits are listed as such. */
+function fhSetBitNames(val, bits) {
+  const out = [];
+  for (let b = 0; b < 16; b++) {
+    if (!((val >> b) & 1)) continue;
+    out.push(bits[b] ? bits[b][0] : `bit${b}（未定義）`);
+  }
+  return out;
+}
+
+function fhRenderList(listId, rawId, val, bits, showCodes) {
+  const ul = document.getElementById(listId);
+  ul.innerHTML = '';
+  const n = Math.max(bits.length, val === null ? 0 : 32 - Math.clz32(val));
+  for (let b = 0; b < n; b++) {
+    const def = bits[b];
+    const on = val !== null && ((val >> b) & 1) === 1;
+    if (!def && !on) continue;
+    const li = document.createElement('li');
+    li.classList.toggle('on', on);
+    const name = document.createElement('span');
+    name.textContent = def ? def[0] : `bit${b}（未定義）`;
+    li.appendChild(name);
+    const code = document.createElement('span');
+    code.className = 'fh-code';
+    code.textContent = showCodes && def && def[1] ? 'Err ' + def[1] : 'bit' + b;
+    li.appendChild(code);
+    ul.appendChild(li);
+  }
+  document.getElementById(rawId).textContent = val === null ? '讀取失敗' : fmtHex(val, 4);
+}
+
+function fhRender(fault, warn) {
+  const line = FH_LINES[fhLine] || FH_LINES.CAN;
+  fhRenderList('fhFaultList', 'fhFaultRaw', fault, line.fault, line.showCodes);
+  fhRenderList('fhWarnList',  'fhWarnRaw',  warn,  line.warn,  line.showCodes);
+  const sum = document.getElementById('fhSummary');
+  if (fault === null || warn === null) {
+    sum.textContent = '讀取失敗';
+    sum.className = 'fh-summary bad';
+    return;
+  }
+  const names = [...fhSetBitNames(fault, line.fault), ...fhSetBitNames(warn, line.warn)];
+  sum.textContent = names.length ? `曾發生 ${names.length} 種：${names.join('、')}` : '沒有紀錄';
+  sum.className = 'fh-summary ' + (names.length ? 'warn' : 'ok');
+}
+
+async function fhRead() {
+  const sigRes = await readDeviceSig();
+  fhLine = fhLineOf(sigRes.sig);
+  const line = FH_LINES[fhLine];
+  const id = sigRes.sig ? sigRes.sig.slice(0, 8) : '';
+  document.getElementById('fhLineBadge').textContent = (id ? id + ' · ' : '') + line.label;
+  const note = document.getElementById('fhNote');
+  note.textContent = line.note;
+  note.className = 'fh-note' + (line.caution ? ' warn' : '');
+
+  const fault = await fhReadReg(FH_ADDR_FAULT);
+  const warn  = await fhReadReg(FH_ADDR_WARN);
+  fhRender(fault, warn);
+  if (fault === null || warn === null) {
+    const why = state.isCAN
+      ? (lastCanReadFail || '無回應')
+      : (lastUartReadRejected ? '裝置回 0x83：不支援此地址' : '無回應');
+    log(`故障歷史讀取失敗（${why}）`);
+    return null;
+  }
+  const names = [...fhSetBitNames(fault, line.fault), ...fhSetBitNames(warn, line.warn)];
+  log(`故障歷史（${id || line.label}）：Fault ${fmtHex(fault, 4)} · Warning ${fmtHex(warn, 4)}` +
+      (names.length ? ' → ' + names.join('、') : '，沒有紀錄'));
+  return { fault, warn };
+}
+
+/** Wait until 0x0555 reads 0 (Schaca starts a save on 0x0090 by itself). */
+async function fhWaitFlashIdle() {
+  const deadline = Date.now() + FLASH_POLL_TIMEOUT_MS;
+  let last = null;
+  do {
+    const v = state.isCAN ? await readCanParam(FLASH_FLAG_ADDR) : await readUartParam(FLASH_FLAG_ADDR);
+    if (v === 0) return { ok: true };
+    if (v !== null) last = v;
+    // any other value (0xEE = a previous save failed) is not "busy": 0x0555 = 1 retries the save
+    if (v !== null && v !== 1 && v !== 2) return { ok: true, last };
+    await sleep(200);
+  } while (Date.now() < deadline);
+  return { ok: false, last };
+}
+
+async function fhRun(fn) {
+  if (fhRunning || isOperationRunning()) return;
+  if (!state.serial.isOpen) { alert('請先開啟連線'); return; }
+  fhRunning = true;
+  setBusy(true);
+  fhSetButtons();
+  try {
+    await fn();
+  } catch (e) {
+    fhSetStatus('錯誤：' + (e.message || e), 'bad');
+    log('故障歷史：' + (e.message || e));
+  } finally {
+    fhRunning = false;
+    setBusy(false);
+    fhSetButtons();
+  }
+}
+
+async function fhDoRead() {
+  fhSetStatus('讀取中…');
+  const r = await fhRead();
+  fhSetStatus(r ? '讀取時間 ' + new Date().toLocaleTimeString() : '讀取失敗，請確認連線後再試一次。', r ? '' : 'bad');
+}
+
+async function fhDoClear() {
+  const msg =
+    '清除控制器的故障歷史？\n\n' +
+    '• 0x0091／0x0092 會歸零並存進 flash，清掉後無法復原。\n' +
+    '• 存檔會把控制器 RAM 裡目前的參數一起寫進 flash（等同存一次參數）。如果剛才寫入過參數但不想保留，請先取消。\n' +
+    '• 車子要停著、馬達不轉時控制器才會存檔。';
+  if (!confirm(msg)) return;
+
+  log('清除故障歷史：寫入 0x0090 = 0xC');
+  fhSetStatus('清除中：寫入 0x0090 = 0xC …');
+  // CAN v3.14 echoes 0 for a 0x0090 write, so the echo is not compared
+  const okClr = await retryOp(3,
+    () => state.isCAN
+      ? writeCanParam(FH_ADDR_CLEAR, FH_CLEAR_CODE, false)
+      : writeUartParam(FH_ADDR_CLEAR, FH_CLEAR_CODE, false),
+    () => lastWriteRejected);
+  if (!okClr) {
+    fhSetStatus('清除失敗：0x0090 寫入未被接受（' + (lastWriteFail || '無回應') + '）', 'bad');
+    log('清除故障歷史失敗：0x0090 ' + (lastWriteFail || '無回應'));
+    return;
+  }
+
+  fhSetStatus('清除中：等待控制器存檔閒置 …');
+  const idle = await fhWaitFlashIdle();
+  if (!idle.ok) {
+    const why = idle.last === null ? '0x0555 讀取無回應' : `0x0555 一直是 ${idle.last}（存檔進行中，車子可能沒停）`;
+    fhSetStatus('清除未完成：' + why + '。紀錄只清了 RAM，斷電後會回來。', 'bad');
+    log('清除故障歷史未完成：' + why);
+    return;
+  }
+
+  fhSetStatus('清除中：存檔（0x0555 = 1）…');
+  const r = await runFlashCommand(1);
+  logFlashResult('清除故障歷史 存檔', r);
+  if (!r.ok) {
+    fhSetStatus('清除未完成：存檔失敗（' + r.msg + '）。紀錄只清了 RAM，斷電後會回來；請確認車子停著再試一次。', 'bad');
+    return;
+  }
+
+  const after = await fhRead();
+  if (!after) {
+    fhSetStatus('已存檔，但讀回失敗，請按「重新讀取」確認。', 'bad');
+  } else if (after.fault || after.warn) {
+    fhSetStatus('已存檔，但讀回不是 0：清除後又記到故障（目前可能仍有故障存在）。', 'bad');
+  } else {
+    fhSetStatus('已清除並存檔（' + new Date().toLocaleTimeString() + '）。', 'ok');
+  }
+}
+
+document.getElementById('btnFaultHistory').addEventListener('click', () => {
+  if (!state.serial.isOpen) { alert('請先開啟連線'); return; }
+  document.getElementById('modalFaultHistory').style.display = 'flex';
+  fhRun(fhDoRead);
+});
+document.getElementById('btnFhRead').addEventListener('click', () => fhRun(fhDoRead));
+document.getElementById('btnFhClear').addEventListener('click', () => fhRun(fhDoClear));
+document.querySelectorAll('[data-close="modalFaultHistory"]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (fhRunning) return;   // let the running read/clear finish first
+    document.getElementById('modalFaultHistory').style.display = 'none';
+  });
 });
 
 // ─────────────────────────────────────────────────────────────

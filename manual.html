@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Endex eBike Tool — 操作說明書 v1.5.21</title>
+<title>Endex eBike Tool — 操作說明書 v1.5.23</title>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -111,8 +111,8 @@ kbd{display:inline-block;background:#e2e8f0;border:1px solid #cbd5e1;border-bott
 <div class="cover">
   <div class="cover-logo">Endex eBike Tool</div>
   <div class="cover-sub">電動自行車控制器參數設定工具</div>
-  <div class="cover-ver">操作說明書 v1.5.21</div>
-  <div class="cover-date">2026-11-18</div>
+  <div class="cover-ver">操作說明書 v1.5.23</div>
+  <div class="cover-date">2026-12-09</div>
 </div>
 
 <!-- TOC -->
@@ -143,6 +143,7 @@ kbd{display:inline-block;background:#e2e8f0;border:1px solid #cbd5e1;border-bott
     <li><a href="#s9">位元設定 (SetBit)</a></li>
     <li><a href="#s10">參數配置編輯器</a></li>
     <li><a href="#s11">Driver Status 即時監控</a></li>
+    <li><a href="#s11b">故障歷史（讀取／清除）</a></li>
     <li><a href="#s12">韌體更新（Burn）</a>
       <ol class="sub">
         <li><a href="#s12-1">載入 HEX 檔</a></li>
@@ -248,6 +249,7 @@ kbd{display:inline-block;background:#e2e8f0;border:1px solid #cbd5e1;border-bott
 <table>
   <tr><th>按鈕</th><th>功能</th></tr>
   <tr><td>⚡ Driver Status</td><td>開啟即時監控視窗（僅 CAN 模式）</td></tr>
+  <tr><td>📋 故障歷史</td><td>讀取／清除控制器記錄的故障歷史（UART 與 CAN 都可用）</td></tr>
 </table>
 
 <h3>④ 韌體更新</h3>
@@ -705,6 +707,29 @@ Key_production=False</pre>
   <tr><td>匯出的 CONFIG.txt 為空</td><td>未載入 INI 或未讀取 / 匯入資料</td><td>先載入 INI，執行讀取參數或匯入 Config</td></tr>
 </table>
 
+<!-- S11b -->
+<h1 id="s11b">故障歷史（讀取／清除）</h1>
+<p>控制器會記錄「曾經發生過哪幾種故障」：Fault 在 <code>0x0091</code>、Warning 在 <code>0x0092</code>，各為一組位元。只記種類，不記次數與時間；同一種故障再發生不會多記一筆。紀錄會一直累積，直到清除為止。</p>
+<div class="steps">
+  <div class="step"><div class="step-num">1</div><div class="step-body">開啟連線（UART 或 CAN 都可以）。</div></div>
+  <div class="step"><div class="step-num">2</div><div class="step-body">點側欄「<strong>📋 故障歷史</strong>」：自動讀 SIG 判斷產品線，再讀 0x0091／0x0092，亮紅點的就是曾發生過的故障。標準 CAN 會一併列出儀表的 Err 碼。</div></div>
+  <div class="step"><div class="step-num">3</div><div class="step-body">要清除時按「<strong>🗑 清除紀錄</strong>」並確認：工具寫 <code>0x0090 = 0xC</code>，等控制器存檔閒置後送 <code>0x0555 = 1</code> 存檔，最後重讀確認歸零。</div></div>
+</div>
+<table>
+  <tr><th>產品線</th><th>是否記錄</th></tr>
+  <tr><td>標準 CAN（ENEBDV02／12）</td><td>v3.14 起存在 flash（fault journal），斷電不會消失。只記讓控制器停機（FAULT）的故障，停機約 2 秒後、馬達停止且電壓高於 24 V 時寫入</td></tr>
+  <tr><td>Schaca（ENEBDV04）</td><td>v3.09 起存在 flash；v3.08 以前不記錄</td></tr>
+  <tr><td>UART（ENEBDV01／11）</td><td>到 v3.14 為止不記錄，讀到的一律是 0</td></tr>
+</table>
+<div class="box box-warn">
+  <div class="box-label">⚠ 清除注意</div>
+  <ul>
+    <li>清除會存檔：控制器 RAM 裡目前的參數會一起寫進 flash（等同存一次參數）。</li>
+    <li>車子要停著、馬達不轉，控制器才會存檔；存檔沒完成時，紀錄只清了 RAM，斷電後會回來，工具會顯示「清除未完成」。</li>
+    <li>UART 的過溫兩個位元順序和 CAN／Schaca 相反（bit0 = 馬達過溫、bit1 = 控制器過溫），工具已依 SIG 自動對應。</li>
+  </ul>
+</div>
+
 <!-- S17 -->
 <h1 id="s17">版本修改歷程</h1>
 <table>
@@ -712,6 +737,17 @@ Key_production=False</pre>
     <tr><th style="width:70px">版本</th><th style="width:96px">日期</th><th>主要修改項目</th></tr>
   </thead>
   <tbody>
+    <tr>
+      <td><strong>v1.5.23</strong></td>
+      <td>2026-12-09</td>
+      <td>
+        <ul>
+          <li>側欄「裝置監控」新增「📋 故障歷史」：讀取控制器記錄的故障歷史（0x0091 Fault／0x0092 Warning），依 SIG 判斷產品線顯示位元名稱（UART 過溫兩個位元順序不同），標準 CAN 一併列出儀表 Err 碼；UART 與 CAN 都可用</li>
+          <li>「清除紀錄」：寫 0x0090 = 0xC，等 0x0555 閒置（Schaca 寫 0x0090 會自己存檔）後送 0x0555 = 1 存檔，再重讀確認歸零；存檔沒完成會明確提示紀錄只清了 RAM</li>
+          <li>視窗內註明各產品線是否真的有記錄：CAN v3.14 起、Schaca v3.09 起；UART 到 v3.14 都不記錄</li>
+        </ul>
+      </td>
+    </tr>
     <tr>
       <td><strong>v1.5.21</strong></td>
       <td>2026-12-04</td>
@@ -1104,7 +1140,7 @@ Key_production=False</pre>
 </table>
 
 <div style="margin-top:60px;padding-top:20px;border-top:1px solid var(--border);text-align:center;color:var(--text-dim);font-size:12px">
-  Endex eBike Tool 操作說明書 v1.5.21 &nbsp;｜&nbsp; 2026-12-04
+  Endex eBike Tool 操作說明書 v1.5.23 &nbsp;｜&nbsp; 2026-12-09
 </div>
 
 </div>

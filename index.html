@@ -143,6 +143,7 @@
       <h4 class="sb-title">裝置監控</h4>
       <button id="btnDriverStatus" class="btn btn-block btn-monitor" title="即時監控裝置狀態 (CAN only)">⚡ Driver Status</button>
       <button id="btnCalibrate" class="btn btn-block btn-monitor" title="馬達校正流程 (CAN only)">🔧 馬達校正</button>
+      <button id="btnFaultHistory" class="btn btn-block btn-monitor" title="讀取／清除控制器記錄的故障歷史（0x0091／0x0092，UART 與 CAN 都可用）">📋 故障歷史</button>
       <button id="btnCalTrigger" class="btn btn-block btn-monitor" title="單獨送出觸發訊框 CAN ID 0x141030FF，不執行校正握手與輪詢流程 (CAN only)">🔔 CAN 通訊測試</button>
       <div id="tsStatus" class="ts-status" title="力矩感測器廣播 0x18F50133 的接收狀態（偵測／靜默／恢復時更新）">
         <span id="tsStatusDot" class="ts-dot"></span>
@@ -455,6 +456,39 @@
     </div>
     <div class="modal-ftr">
       <button class="btn" data-close="modalCalibrate">關閉</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════
+     Fault history modal (0x0091 / 0x0092, clear = 0x0090 + 0x0555)
+     ══════════════════════════════════════════════════════ -->
+<div id="modalFaultHistory" class="modal-overlay" style="display:none">
+  <div class="modal-box fh-box">
+    <div class="modal-hdr">
+      <span>故障歷史 <span id="fhLineBadge" class="drv-can-badge">—</span></span>
+      <button class="modal-x" data-close="modalFaultHistory">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="cal-desc">控制器記錄的是「曾經發生過哪幾種故障」：只記種類，不記次數與時間；同一種故障再發生不會多記一筆。這份紀錄會一直累積，直到清除為止。</p>
+      <div id="fhNote" class="fh-note"></div>
+      <div id="fhSummary" class="fh-summary">尚未讀取</div>
+      <div class="fh-groups">
+        <div class="fh-group">
+          <div class="fh-group-title">Fault（0x0091）<span id="fhFaultRaw" class="fh-raw"></span></div>
+          <ul id="fhFaultList" class="fh-list"></ul>
+        </div>
+        <div class="fh-group">
+          <div class="fh-group-title">Warning（0x0092）<span id="fhWarnRaw" class="fh-raw"></span></div>
+          <ul id="fhWarnList" class="fh-list"></ul>
+        </div>
+      </div>
+      <div id="fhStatus" class="fh-status"></div>
+    </div>
+    <div class="modal-ftr">
+      <button id="btnFhRead" class="btn btn-action">↻ 重新讀取</button>
+      <button id="btnFhClear" class="btn btn-danger">🗑 清除紀錄</button>
+      <button class="btn" data-close="modalFaultHistory">關閉</button>
     </div>
   </div>
 </div>
