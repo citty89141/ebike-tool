@@ -235,7 +235,7 @@ const LS_PARAM = 'endex_parameter_ini';
 const LS_PARAM_NAME = 'endex_parameter_ini_name';
 const LS_MODEL = 'endex_model';
 
-/** Model → parameter.ini filename. '' = standard CAN line (ENEBDV02/12). */
+/** Model → parameter.ini filename. '' = standard CAN line (ENEBDV00/02/12). */
 const MODEL_FILES = {
   '':         'parameter.ini',
   'ENEBDV01': 'parameter_ENEBDV01.ini',
@@ -244,14 +244,14 @@ const MODEL_FILES = {
 
 /** Model → expected PRODUCT_SPECIFIED_ID string(s), decoded from SIG0-3 (0x0000-0x0003). */
 const MODEL_PRODUCT_IDS = {
-  '':         ['ENEBDV02', 'ENEBDV12'],
+  '':         ['ENEBDV00', 'ENEBDV02', 'ENEBDV12'],
   'ENEBDV01': ['ENEBDV01', 'ENEBDV11'],
   'ENEBDV04': ['ENEBDV04'],
 };
 
 /** Model → display label used in model-mismatch log messages. */
 const MODEL_LABELS = {
-  '':         '標準 CAN (ENEBDV02/12)',
+  '':         '標準 CAN (ENEBDV00/02/12)',
   'ENEBDV01': 'UART (ENEBDV01/11)',
   'ENEBDV04': 'ENEBDV04 (Schaca)',
 };
@@ -2003,7 +2003,7 @@ function fhLineOf(sig) {
   const id = (sig || '').slice(0, 8);
   if (/^ENEBDV(01|11)$/.test(id)) return 'UART';
   if (id === 'ENEBDV04') return 'SCHACA';
-  if (/^ENEBDV(02|12)$/.test(id)) return 'CAN';
+  if (/^ENEBDV(00|02|12)$/.test(id)) return 'CAN';
   const model = currentModel();
   return model === 'ENEBDV01' ? 'UART' : model === 'ENEBDV04' ? 'SCHACA' : state.isCAN ? 'CAN' : 'UART';
 }
